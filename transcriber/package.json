@@ -1,0 +1,8 @@
+{
+  "name": "meetbot-transcriber",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MeetBot transcriber: Sarvam speech-to-text, voiceprints, transcript editor, MCP",
+  "scripts": { "start": "node server.mjs" }
+}

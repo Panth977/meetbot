@@ -1,0 +1,17 @@
+gateway/kit.mjs
+transcriber/kit.mjs
+gateway/google.mjs
+transcriber/google.mjs
+gateway/public/ui.css
+gateway/public/ui.js
+transcriber/public/ui.css
+transcriber/public/ui.js
+
+# personal deployment notes and one-off tools (not published)
+local/
+.env
+data/
+archive/
+node_modules/
+__pycache__/
+build.log

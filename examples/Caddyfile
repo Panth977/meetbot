@@ -1,0 +1,26 @@
+# Example reverse proxy for MeetBot (Caddy). Run Caddy on the same docker network as MeetBot
+# (`docker network create edge`; EDGE_NETWORK in .env) and give it TLS (Caddy's automatic HTTPS, or a
+# tunnel such as Cloudflare Tunnel). Replace meet.example.com with your PUBLIC_HOST.
+meet.example.com {
+	# Google Meet bot sign-in (SAML SSO) is served by Attendee itself.
+	handle /bot_sso/* {
+		reverse_proxy meetbot-attendee:8000
+	}
+	# Transcripts, meeting view and their API / MCP (/meeting/t/mcp).
+	handle_path /meeting/t/* {
+		reverse_proxy meetbot-transcriber:8081 {
+			flush_interval -1
+		}
+	}
+	redir /meeting/t /meeting/t/ 308
+	# Calendar, live calls, bot API and MCP (/meeting/mcp). Uploads (images, audio) can be large.
+	handle_path /meeting/* {
+		request_body {
+			max_size 60MB
+		}
+		reverse_proxy meetbot-gateway:8080 {
+			flush_interval -1
+		}
+	}
+	redir /meeting /meeting/ 308
+}

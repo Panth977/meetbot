@@ -1,0 +1,168 @@
+# MeetBot: one docker compose project. A reverse proxy on the external "edge" network (see README) serves:
+#   /meeting/    gateway: calendar, live calls, join / subscribe / emit / msg API, MCP at /meeting/mcp
+#   /meeting/t/  transcriber: transcripts, meeting view, voiceprints, MCP at /meeting/t/mcp
+#   /bot_sso/*   Attendee, only for the Google bot sign-in (SAML SSO)
+# Everything else (Attendee, Postgres, Redis, S3, speech models) stays on the private network.
+# Settings come from .env (copy .env.example); PUBLIC_HOST is the host name the proxy answers on.
+name: meetbot
+
+x-attendee: &attendee
+  image: meetbot-attendee:local
+  volumes:
+    - ./attendee:/attendee
+  env_file: .env
+  environment: &attendee-env
+    POSTGRES_HOST: postgres
+    REDIS_URL: redis://redis:6379/5
+    DJANGO_SETTINGS_MODULE: attendee.settings.development
+    STORAGE_PROTOCOL: s3
+    AWS_ENDPOINT_URL: http://s3:8333
+    AWS_DEFAULT_REGION: us-east-1
+    AWS_RECORDING_STORAGE_BUCKET_NAME: recordings
+    REQUIRE_HTTPS_WEBHOOKS: "false"
+    ALLOW_INSECURE_WEBSOCKETS: "true"
+    ALLOWED_HOSTS: app,localhost,127.0.0.1,${PUBLIC_HOST}
+    # Google Meet bot sign-in (SAML SSO): the bot's browser and Google reach /bot_sso/* on this host.
+    SITE_DOMAIN: ${PUBLIC_HOST}
+  networks: [meetbot]
+  restart: unless-stopped
+
+services:
+  worker:
+    <<: *attendee
+    environment:
+      <<: *attendee-env
+      ENABLE_CHROME_SANDBOX: "false"
+      # GOOGLE_PROFILE_DIR: /google/profile   # persistent-profile sign-in (patch 3); off: Google signs super admins out
+    volumes:
+      - ./attendee:/attendee
+      - ./data/google:/google
+      - ./tools:/tools:ro
+    command: celery -A attendee worker -l INFO --concurrency 3
+    shm_size: 1gb
+
+  scheduler:
+    <<: *attendee
+    command: python manage.py run_scheduler
+    entrypoint: []
+
+  app:
+    <<: *attendee
+    command: python manage.py runserver 0.0.0.0:8000
+    entrypoint: []
+    # On the edge network only for /bot_sso/* (Google Meet bot sign-in); Caddy exposes nothing else.
+    networks:
+      meetbot: {}
+      edge:
+        aliases: [meetbot-attendee]
+
+  # Loads a web page (voice agent / screen share) and streams its audio + video into the call.
+  # Attendee looks it up by this exact hostname when not on Kubernetes. One page at a time.
+  streamer:
+    <<: *attendee
+    environment:
+      <<: *attendee-env
+      # Chrome's sandbox needs Attendee's custom seccomp profile, which this host's runc cannot load
+      # ("statx … function not implemented"), so the streamer runs unsandboxed like the bot worker.
+      ENABLE_CHROME_SANDBOX: "false"
+      ENABLE_CHROME_SANDBOX_FOR_WEBPAGE_STREAMER: "false"
+    command: python bots/webpage_streamer/run_webpage_streamer.py
+    shm_size: 1gb
+    networks:
+      meetbot:
+        aliases: [attendee-webpage-streamer-local]
+
+  postgres:
+    image: postgres:15.3-alpine
+    environment:
+      POSTGRES_DB: attendee_development
+      POSTGRES_USER: attendee_development_user
+      POSTGRES_PASSWORD: attendee_development_user
+      PGDATA: /data/postgres
+    volumes: [./data/postgres:/data/postgres]
+    networks: [meetbot]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    volumes: [./data/redis:/data]
+    networks: [meetbot]
+    restart: unless-stopped
+
+  # Attendee's recording store (S3 API). Only the gateway reads it, to copy finished
+  # recordings into ./archive.
+  s3:
+    image: chrislusf/seaweedfs:latest
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        printf '{"identities":[{"name":"meetbot","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}'
+        "$$AWS_ACCESS_KEY_ID" "$$AWS_SECRET_ACCESS_KEY" > /tmp/s3.json &&
+        exec weed server -dir=/data -s3 -s3.port=8333 -s3.config=/tmp/s3.json -master.volumeSizeLimitMB=1024 -volume.max=0
+    env_file: .env
+    volumes: [./data/s3:/data]
+    networks: [meetbot]
+    restart: unless-stopped
+
+  gateway:
+    build: ./gateway
+    image: meetbot-gateway:local
+    env_file: .env
+    environment:
+      ATTENDEE_URL: http://app:8000/api/v1
+      ARCHIVE_DIR: /archive
+      DB_PATH: /state/gateway.db
+      PUBLIC_BASE: https://${PUBLIC_HOST}
+      SELF_URL: http://gateway:8080
+      EMBEDDER_URL: http://embedder:8090
+      TTS_ENGINE: local
+    volumes:
+      - ./archive:/archive
+      - ./data/gateway:/state
+      - ./data/google/sa.json:/google/sa.json:ro
+    networks:
+      meetbot: {}
+      edge:
+        aliases: [meetbot-gateway]
+    restart: unless-stopped
+
+  transcriber:
+    build: ./transcriber
+    image: meetbot-transcriber:local
+    env_file: .env
+    environment:
+      ARCHIVE_DIR: /archive
+      DB_PATH: /state/transcriber.db
+      EMBEDDER_URL: http://embedder:8090
+      GATEWAY_URL: http://gateway:8080
+      STT_ENGINE: local
+    volumes:
+      - ./archive:/archive:ro
+      - ./data/transcriber:/state
+      - ./data/google/sa.json:/google/sa.json:ro
+    networks:
+      meetbot: {}
+      edge:
+        aliases: [meetbot-transcriber]
+    restart: unless-stopped
+
+  # Speech: voiceprints + local speech-to-text + text-to-speech (embedder/server.py). Models load on use and
+  # unload after IDLE_SEC idle; capped so a busy transcription can't starve the meeting bots.
+  embedder:
+    build: ./embedder
+    image: meetbot-embedder:local
+    volumes: [./data/models:/models]
+    environment:
+      THREADS: "6"
+      IDLE_SEC: "600"
+      WHISPER_MODEL: small
+      STT_INDIC_DEFAULT: gu
+    mem_limit: 5g
+    networks: [meetbot]
+    restart: unless-stopped
+
+networks:
+  meetbot: {}
+  edge:
+    external: true
+    name: ${EDGE_NETWORK:-edge}

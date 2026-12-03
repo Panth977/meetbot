@@ -1,0 +1,9 @@
+{
+  "name": "meetbot-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MeetBot bot service: join / subscribe / emit / msg over self-hosted Attendee, MCP, admin GUI",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "ws": "^8.18.0" }
+}

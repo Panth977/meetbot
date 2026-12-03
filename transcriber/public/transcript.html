@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06070a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cdefs%3E%3ClinearGradient id=%27g%27 x1=%270%27 y1=%270%27 x2=%271%27 y2=%271%27%3E%3Cstop offset=%270%27 stop-color=%27%23a9b4ff%27/%3E%3Cstop offset=%271%27 stop-color=%27%235145d6%27/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%2732%27 height=%2732%27 rx=%279%27 fill=%27url(%23g)%27/%3E%3Cpath d=%27M8 14v4M12 10v12M16 13v6M20 8v16M24 14v4%27 stroke=%27white%27 stroke-width=%272.2%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+<title>Meeting · Transcripts</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap">
+<link rel="stylesheet" href="ui.css?v=1796240105">
+<style>
+  body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px; padding: 4px 20px 0; }
+  .rail { min-height: 0; overflow: auto; padding: 0 4px 20px; margin: 0 -4px; display: flex; flex-direction: column; gap: 10px; }
+  #main { min-height: 0; overflow: auto; padding: 0 4px 32px; margin: 0 -4px; }
+  .rail-h { display: flex; align-items: center; gap: 8px; padding: 2px 6px 0; }
+  #list { display: grid; gap: 4px; }
+  .m .mt { font-weight: 600; font-size: 13.5px; letter-spacing: -.01em; }
+  .m .ms { font-size: 12px; color: var(--fg-3); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 2px 0 8px; }
+  .m .ms .sep { width: 3px; height: 3px; border-radius: 9px; background: var(--fg-4); }
+  .spk { display: flex; flex-wrap: wrap; gap: 4px; }
+  .spk .chip { --c: var(--acc); height: 20px; padding: 0 7px; font-size: 11px; color: color-mix(in srgb, var(--c) 85%, white); background: color-mix(in srgb, var(--c) 10%, transparent); border-color: color-mix(in srgb, var(--c) 24%, transparent); }
+  .spk .chip .dot { background: var(--c); }
+  .m:not(.sel) .spk .chip { opacity: .85; }
+  .hd { display: flex; gap: 16px; align-items: flex-start; padding: 2px 0 16px; flex-wrap: wrap; }
+  .titlein { width: 100%; font: 600 26px/1.2 var(--font); letter-spacing: -.035em; color: var(--fg); background: transparent; border: 1px solid transparent; border-radius: 10px; padding: 4px 8px; margin: -4px -8px; outline: none; transition: background var(--d2), border-color var(--d2), box-shadow var(--d2); }
+  .titlein::placeholder { color: var(--fg-2); }
+  .titlein:hover { background: var(--s1); }
+  .titlein:focus { background: rgba(0,0,0,.25); border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-ring); }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 8px; font-size: 13px; color: var(--fg-3); }
+  .meta a { color: var(--fg-2); } .meta a:hover { color: var(--acc); }
+  .meta .sep { width: 3px; height: 3px; border-radius: 9px; background: var(--fg-4); }
+  .acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .exp { display: inline-flex; padding: 3px; gap: 2px; border-radius: 11px; background: var(--s1); border: 1px solid var(--line); }
+  .exp a { height: 28px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px; border-radius: 8px; font-size: 12px; font-weight: 500; color: var(--fg-2); transition: background var(--d1), color var(--d1); }
+  .exp a:hover { background: var(--s3); color: var(--fg); }
+  .stack { display: grid; gap: 16px; }
+  .ppl { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+  .pp { display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1.2fr); gap: 10px; align-items: center; padding: 8px 10px; border-radius: 12px; background: rgba(0,0,0,.18); border: 1px solid var(--line); }
+  .pp .pn { font-size: 13px; font-weight: 500; }
+  .pp .pmth { font: 500 10.5px/1 var(--mono); color: var(--fg-3); grid-column: 2; margin-top: -6px; }
+  .pp svg.arr { color: var(--fg-3); }
+  .lines { display: grid; }
+  .line { display: grid; grid-template-columns: 74px 180px minmax(0, 1fr) 72px; gap: 12px; align-items: start; padding: 8px 10px; border-radius: 12px; position: relative; transition: background var(--d2) var(--ease); }
+  .line:hover { background: var(--s1); }
+  .line + .line { margin-top: 1px; }
+  .tbtn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--fg-3); font: 500 12px/1 var(--mono); cursor: pointer; transition: background var(--d1), color var(--d1), border-color var(--d1), transform var(--d1); }
+  .tbtn svg { width: 11px; height: 11px; opacity: 0; transform: scale(.6); transition: opacity var(--d2), transform var(--d2) var(--spring); }
+  .line:hover .tbtn svg, .line.playing .tbtn svg { opacity: 1; transform: none; }
+  .tbtn:hover { background: var(--acc-soft); color: #c4cbff; border-color: var(--acc-ring); }
+  .tbtn:active { transform: scale(.95); }
+  .line.playing .tbtn { background: var(--acc-2); color: #fff; }
+  .spsel { --c: var(--acc); appearance: none; -webkit-appearance: none; width: 100%; height: 26px; padding: 0 22px 0 8px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--c); font: 600 13px/1 var(--font); cursor: pointer; text-overflow: ellipsis; transition: background var(--d1), border-color var(--d1); }
+  .spsel:hover, .spsel:focus { background: rgba(0,0,0,.25) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23a3a5b2' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E") no-repeat right 4px center; border-color: var(--line-2); outline: none; }
+  .spsel option { color: var(--fg); background: #14151c; }
+  .tx { position: relative; outline: none; padding: 3px 8px; margin: 0 -8px; border-radius: 8px; min-height: 26px; white-space: pre-wrap; word-break: break-word; line-height: 1.55; font-size: 14px; border: 1px solid transparent; transition: background var(--d2), border-color var(--d2), box-shadow var(--d2); cursor: text; }
+  .tx[contenteditable="true"]:hover { background: rgba(0,0,0,.18); border-color: var(--line); }
+  .tx:focus { background: rgba(0,0,0,.32) !important; border-color: var(--acc) !important; box-shadow: 0 0 0 3px var(--acc-ring); }
+  .line.pending .tx { color: var(--fg-3); font-style: italic; }
+  .line.pending .tx::after { content: ''; position: absolute; inset: 0; border-radius: 8px; background: linear-gradient(90deg, transparent, rgba(255,255,255,.05), transparent); animation: shimmer 1.6s var(--ease) infinite; transform: translateX(-100%); }
+  .line.failed .tx { color: var(--bad); }
+  .line .ed { position: absolute; left: 2px; top: 14px; width: 4px; height: 4px; border-radius: 9px; background: var(--warn); opacity: 0; transition: opacity var(--d2); }
+  .line.edited .ed { opacity: 1; }
+  .la { display: flex; gap: 2px; justify-content: flex-end; align-items: center; min-height: 26px; }
+  .la .btn { opacity: 0; transition: opacity var(--d2), background var(--d2), transform var(--d1); }
+  .line:hover .la .btn, .la .btn:focus-visible, .la .btn.keep { opacity: 1; }
+  .hist { margin: 2px 10px 10px 96px; padding: 10px 12px; border-radius: 12px; background: rgba(0,0,0,.22); border: 1px solid var(--line); font-size: 12.5px; color: var(--fg-2); display: grid; gap: 6px; animation: rise var(--d3) var(--ease) both; }
+  .hist .hr { display: flex; gap: 8px; flex-wrap: wrap; } .hist .hr .t { font: 500 11px/1.6 var(--mono); color: var(--fg-3); }
+  .hist del { color: var(--fg-3); } .hist ins { text-decoration: none; color: var(--fg); }
+  .namein { width: 100%; max-width: 260px; height: 30px; padding: 0 8px; margin-left: -8px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--fg); font: 600 13.5px var(--font); outline: none; transition: background var(--d1), border-color var(--d1), box-shadow var(--d1); }
+  .namein:hover { background: var(--s1); border-color: var(--line); }
+  .namein:focus { background: rgba(0,0,0,.3); border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-ring); }
+  .table td .mono { color: var(--fg-2); }
+  .res { display: grid; gap: 8px; }
+  .r { display: grid; grid-template-columns: auto 1fr; gap: 12px; padding: 14px; }
+  .r .rh { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--fg-3); margin-bottom: 4px; }
+  .r .rh b { color: var(--fg); font-size: 13px; }
+  mark { background: rgba(245,184,74,.22); color: #ffe2a8; border-radius: 4px; padding: 0 2px; }
+  .filter { position: relative; }
+  .filter .field { height: 34px; font-size: 13px; }
+  .mback { display: none !important; }
+  .page-h { display: flex; align-items: flex-end; gap: 16px; padding: 2px 0 16px; }
+  .page-h h1 { font-size: 26px; letter-spacing: -.035em; }
+  .page-h p { color: var(--fg-3); font-size: 13px; margin-top: 4px; max-width: 520px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 290px minmax(0, 1fr); } .line { grid-template-columns: 64px 150px minmax(0,1fr) 64px; } }
+  @media (max-width: 760px) {
+    body { height: auto; overflow: visible; }
+    main { display: block; padding: 0 12px; }
+    .rail { overflow: visible; margin: 0; padding: 0; }
+    #main { overflow: visible; margin: 0; padding: 0; }
+    body.has-sel .rail, body:not(.has-sel) #main { display: none; }
+    .mback { display: inline-flex !important; margin-bottom: 10px; }
+    .titlein { font-size: 21px; }
+    .line { grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 8px; padding: 10px 8px; }
+    .line .tx { grid-column: 1 / -1; margin: 0; }
+    .line .la { grid-row: 1; grid-column: 3; }
+    .la .btn { opacity: 1; }
+    .tbtn svg { opacity: 1; transform: none; }
+    .hist { margin-left: 8px; }
+    .pp { grid-template-columns: auto minmax(0,1fr); } .pp svg.arr { display: none; } .pp select { grid-column: 1 / -1; }
+    .table th:nth-child(4), .table td:nth-child(4), .table th:nth-child(5), .table td:nth-child(5) { display: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <aside class="rail">
+    <div class="filter input-icon"><i data-icon="search"></i><input class="field" id="filter" placeholder="Filter meetings" aria-label="Filter meetings"></div>
+    <div class="rail-h"><span class="eyebrow">Meetings</span><span class="count" id="nm"></span></div>
+    <div id="list"></div>
+  </aside>
+  <section id="main"></section>
+</main>
+<audio id="player"></audio>
+<script src="ui.js?v=1796240105"></script>
+<script>
+const { icon, esc } = UI;
+const $ = (s, el = document) => el.querySelector(s);
+const when = (ms) => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const plat = { google_meet: 'Meet', teams: 'Teams', zoom: 'Zoom', webex: 'Webex' };
+const color = UI.color;
+let cur = null, timer = null, meetings = [], listDrawn = false, route = '';
+
+UI.shell({
+  active: location.hash === '#s' ? 'speakers' : 'transcripts', root: '../', links: { transcripts: './', speakers: './#s' },
+  onSearch: (q) => search(q),
+  onNav: (k, e) => { if (k === 'speakers') { e.preventDefault(); openSpeakers(); } else if (k === 'transcripts') { e.preventDefault(); cur && !phone() ? openMeeting(cur.id) : (history.replaceState(null, '', location.pathname), (route = ''), showEmpty()); } },
+});
+UI.hydrate();
+
+async function api(path, opt = {}) {
+  const r = await fetch('api/' + path, { ...opt, headers: { 'content-type': 'application/json', ...(opt.headers || {}) } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+const setHash = (h) => { route = h; if (location.hash.slice(1) !== h) location.hash = h; };
+const phone = () => matchMedia('(max-width: 760px)').matches;
+const selMode = (on) => { document.body.classList.toggle('has-sel', on); if (on && phone()) scrollTo(0, 0); };
+const backBtn = () => `<button class="btn sm ghost mback" onclick="history.replaceState(null,'',location.pathname);route='';showEmpty()">${icon('back', 'i14')}All meetings</button>`;
+
+$('#list').innerHTML = [...Array(6)].map(() => `<div class="item"><div class="skel line" style="width:60%;margin:4px 0 10px"></div><div class="skel line" style="width:40%;height:8px;margin-bottom:10px"></div><div class="row"><div class="skel" style="width:60px;height:18px;border-radius:99px"></div><div class="skel" style="width:80px;height:18px;border-radius:99px"></div></div></div>`).join('');
+
+async function loadList() {
+  try { meetings = await api('meetings'); } catch (e) { if (!listDrawn) $('#list').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't load meetings</h4><p>${esc(e.message)}</p></div>`; return; }
+  drawList();
+}
+function drawList() {
+  const f = $('#filter').value.trim().toLowerCase();
+  const ms = meetings.filter((m) => !f || `${m.title || ''} ${plat[m.platform] || ''} ${m.speakers.map((s) => s.name).join(' ')} ${when(m.started_at)}`.toLowerCase().includes(f));
+  $('#nm').textContent = meetings.length || '';
+  $('#list').innerHTML = ms.map((m) => `<div class="item m ${cur?.id === m.id ? 'sel' : ''}" data-id="${m.id}" role="button" tabindex="0">
+    <div class="mt ellipsis">${esc(m.title || (plat[m.platform] || m.platform) + ' meeting')}</div>
+    <div class="ms"><span>${when(m.started_at)}</span><span class="sep"></span><span>${m.lines} line${m.lines === 1 ? '' : 's'}</span>${m.pending ? `<span class="chip warn sm">${m.pending} pending</span>` : ''}${m.failed ? `<span class="chip bad sm">${m.failed} failed</span>` : ''}</div>
+    ${m.speakers.length ? `<div class="spk">${m.speakers.map((s) => `<span class="chip" style="--c:${color(s.id)}"><span class="dot"></span>${esc(s.name)}</span>`).join('')}</div>` : ''}</div>`).join('')
+    || (meetings.length ? `<div class="empty"><p>No meeting matches “${esc(f)}”.</p></div>` : `<div class="empty"><div class="em-ic">${icon('transcript')}</div><h4>No meetings yet</h4><p>Send the bot into a call from <a href="../calls.html">Live calls</a>. Transcripts appear here.</p></div>`);
+  if (!listDrawn) UI.stagger($('#list'));
+  listDrawn = true;
+  for (const el of document.querySelectorAll('.m')) { el.onclick = () => openMeeting(el.dataset.id); el.onkeydown = (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), openMeeting(el.dataset.id)); }
+}
+$('#filter').oninput = drawList;
+
+function showEmpty() {
+  cur = null; clearTimeout(timer); UI.setActive('transcripts'); selMode(false);
+  for (const el of document.querySelectorAll('.m.sel')) el.classList.remove('sel');
+  $('#main').innerHTML = `<div class="empty" style="min-height:60vh"><div class="em-ic">${icon('transcript', 'i20')}</div><h4>Pick a meeting</h4><p>Fix who is who, correct lines, and export. Press <kbd>⌘K</kbd> to search every transcript.</p></div>`;
+}
+
+async function openMeeting(id, keepScroll) {
+  setHash('m=' + id); UI.setActive('transcripts'); selMode(true);
+  const first = cur?.id !== id || !keepScroll;
+  if (first && !keepScroll) {
+    $('#main').innerHTML = `<div class="hd"><div class="grow" style="display:grid;gap:12px"><div class="skel line" style="width:45%;height:22px"></div><div class="skel line" style="width:65%"></div></div></div><div class="stack"><div class="skel" style="height:110px;border-radius:20px"></div>${[...Array(5)].map(() => `<div class="row" style="gap:14px;padding:6px 10px"><div class="skel line" style="width:48px"></div><div class="skel line" style="width:120px"></div><div class="skel line grow"></div></div>`).join('')}</div>`;
+  }
+  let m;
+  try { m = await api('meetings/' + id); } catch (e) { $('#main').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't open this meeting</h4><p>${esc(e.message)}</p></div>`; return; }
+  cur = m;
+  for (const el of document.querySelectorAll('.m')) el.classList.toggle('sel', el.dataset.id === id);
+  const t0 = m.started_at || m.lines[0]?.start_ms || 0;
+  const ts = (ms) => { const s = Math.max(0, Math.round((ms - t0) / 1000)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+  const opts = (sel) => m.speakers.map((s) => `<option value="${s.id}" ${s.id === sel ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+  const sc = $('#main').scrollTop;
+  const spName = (sid) => m.speakers.find((s) => s.id === sid)?.name || '?';
+  $('#main').innerHTML = `${backBtn()}
+    <div class="hd"><div class="grow" style="min-width:280px">
+      <input id="title" class="titlein" value="${esc(m.title || '')}" placeholder="${esc((plat[m.platform] || m.platform) + ' meeting · ' + when(m.started_at))}" aria-label="Meeting title">
+      <div class="meta"><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.url.replace(/^https?:\/\//, ''))}</a><span class="sep"></span><span>${when(m.started_at)}</span><span class="sep"></span><span>${m.lines.length} lines</span>${m.state ? `<span class="chip sm ${m.state === 'ended' ? '' : m.state === 'fatal_error' ? 'bad' : 'ok live'}"><span class="dot"></span>${esc(String(m.state).replace(/_/g, ' '))}</span>` : ''}</div></div>
+      <div class="acts"><a class="btn primary" href="meeting.html#m=${m.id}">${icon('play')}Open meeting view</a><a class="btn" href="../calls.html#c=${m.id}">${icon('live')}Call</a>
+        <span class="exp" aria-label="Export">${['md|Markdown', 'txt|Text', 'json|JSON'].map((x) => { const [f, l] = x.split('|'); return `<a href="api/meetings/${m.id}/export?format=${f}" target="_blank" title="Export ${l}">${f === 'md' ? icon('download', 'i14') : ''}${l}</a>`; }).join('')}</span></div>
+    </div>
+    <div class="stack" id="stack">
+    <section class="bezel"><div class="core" style="padding:4px 4px 12px"><div class="card-h"><h3>Who is who</h3><span class="dim" style="font-size:12px">Map each account in the call to a person</span></div>
+      <div style="padding:0 12px">${m.participants.length ? `<div class="ppl">${m.participants.map((p) => `<div class="pp">
+        ${UI.avatar(p.platform_name || p.participant_uuid, p.speaker_id || 0, 'sm')}
+        <span class="pn ellipsis" title="${esc(p.participant_uuid)}">${esc(p.platform_name || p.participant_uuid.slice(0, 8))}</span>${icon('arrow', 'i14 arr')}
+        <select class="select sm" data-p="${esc(p.participant_uuid)}" aria-label="Person for ${esc(p.platform_name || '')}">${p.speaker_id ? '' : '<option value="" selected>— not heard yet —</option>'}${opts(p.speaker_id)}<option value="new">+ new person…</option></select>
+        ${p.method ? `<span class="pmth">${esc(p.method)}${p.score ? ' · ' + p.score.toFixed(2) : ''}</span>` : ''}</div>`).join('')}</div>` : '<p class="dim" style="font-size:13px;padding:4px 4px 6px">Nobody has spoken yet.</p>'}</div></div></section>
+    <section class="card" style="padding:6px"><div class="card-h"><h3>Transcript</h3><span class="dim" style="font-size:12px">Click text to edit · Enter saves · Esc cancels</span></div>
+    <div class="lines" id="lines">${m.lines.map((l) => `<div class="line ${l.status} ${l.edited ? 'edited' : ''}" data-id="${l.id}">
+      <span class="ed" title="Edited"></span>
+      <span><button class="tbtn" title="Play this line" aria-label="Play line at ${ts(l.start_ms)}">${icon('play')}<span class="tt">${ts(l.start_ms)}</span></button></span>
+      <select class="spsel" style="--c:${color(l.speaker_id)}" title="${esc(l.voice || '')}" aria-label="Speaker">${opts(l.speaker_id)}</select>
+      <div class="tx" contenteditable="${l.status !== 'pending'}" spellcheck="false" role="textbox" aria-label="Line by ${esc(spName(l.speaker_id))}">${l.status === 'pending' ? 'transcribing…' : l.status === 'failed' ? esc('failed: ' + (l.error || '')) : esc(l.text || '')}</div>
+      <span class="la"><span class="st"></span>${l.status === 'failed' ? `<button class="btn sm keep" data-a="retry">${icon('refresh', 'i14')}Retry</button>` : ''}<button class="btn icon sm ghost" data-a="hist" title="History" aria-label="Edit history">${icon('history', 'i14')}</button></span></div>`).join('') || `<div class="empty"><div class="em-ic">${icon('wave')}</div><h4>No speech yet</h4><p>Lines appear here as people talk and the transcriber catches up.</p></div>`}</div></section>
+    </div>`;
+  if (keepScroll) $('#main').scrollTop = sc; else { UI.stagger($('#stack')); UI.stagger($('#lines'), 20); }
+  $('#title').onchange = (e) => api('meetings/' + id, { method: 'PATCH', body: JSON.stringify({ title: e.target.value }) }).then(() => { UI.ok('Title saved'); loadList(); }).catch(UI.err);
+  $('#title').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
+  for (const s of document.querySelectorAll('.pp select')) s.onchange = async () => {
+    if (!s.value) return;
+    let body = { speaker_id: s.value };
+    if (s.value === 'new') { const name = await UI.ask('Name of this person', { placeholder: 'e.g. Priya Shah' }); if (!name) return openMeeting(id, true); body = { name }; }
+    try { await api(`meetings/${id}/participants/${encodeURIComponent(s.dataset.p)}`, { method: 'POST', body: JSON.stringify(body) }); UI.ok('Who is who updated'); } catch (e) { UI.err(e); }
+    openMeeting(id, true); loadList();
+  };
+  const player = $('#player');
+  for (const row of document.querySelectorAll('#lines .line')) {
+    const lid = row.dataset.id;
+    $('.tbtn', row).onclick = () => {
+      if (row.classList.contains('playing')) { player.pause(); return; }
+      player.src = `api/lines/${lid}/audio`; player.play().catch((e) => UI.err('Could not play: ' + e.message));
+      for (const r of document.querySelectorAll('#lines .line.playing')) r.classList.remove('playing');
+      row.classList.add('playing');
+    };
+    $('select', row).onchange = async (e) => {
+      const v = e.target.value;
+      if (v === 'new') { const n = await UI.ask('Name of this person'); if (!n) return openMeeting(id, true); try { await api('lines/' + lid, { method: 'PATCH', body: JSON.stringify({ speaker_name: n }) }); } catch (er) { UI.err(er); } return openMeeting(id, true); }
+      try { await api('lines/' + lid, { method: 'PATCH', body: JSON.stringify({ speaker_id: +v }) }); e.target.style.setProperty('--c', color(+v)); row.classList.add('edited'); UI.tickIn($('.st', row)); }
+      catch (er) { UI.err(er); }
+    };
+    const tx = $('.tx', row); let orig = tx.textContent;
+    tx.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); tx.blur(); } if (e.key === 'Escape') { tx.textContent = orig; tx.blur(); } };
+    tx.onblur = async () => {
+      if (tx.textContent === orig) return;
+      try { await api('lines/' + lid, { method: 'PATCH', body: JSON.stringify({ text: tx.textContent.trim() }) }); orig = tx.textContent; row.classList.add('edited'); UI.tickIn($('.st', row)); }
+      catch (e) { UI.err(`Couldn't save: ${e.message}`); }
+    };
+    for (const b of row.querySelectorAll('button[data-a]')) b.onclick = async () => {
+      if (b.dataset.a === 'retry') { await UI.busy(b, () => api(`lines/${lid}/retry`, { method: 'POST' })).catch(UI.err); UI.ok('Queued for another try'); return openMeeting(id, true); }
+      const next = row.nextElementSibling; if (next?.classList.contains('hist')) { b.classList.remove('keep', 'on'); return next.remove(); }
+      b.classList.add('keep', 'on');
+      const h = await api(`lines/${lid}/history`).catch((e) => (UI.err(e), []));
+      row.insertAdjacentHTML('afterend', `<div class="hist">${h.map((x) => `<div class="hr"><span class="t">${when(x.at)}</span><span>${esc(x.by)} · ${esc(x.field)}</span><span><del>${esc(x.old)}</del> → <ins>${esc(x.new)}</ins></span></div>`).join('') || '<span class="dim">No edits yet.</span>'}</div>`);
+    };
+  }
+  clearTimeout(timer);
+  if (m.pending || !['ended', 'fatal_error'].includes(m.state)) timer = setTimeout(() => { if (cur?.id === id && !document.activeElement?.isContentEditable && document.activeElement?.tagName !== 'SELECT' && !document.querySelector('.dialog')) openMeeting(id, true); }, 5000);
+}
+$('#player').onpause = $('#player').onended = () => { for (const r of document.querySelectorAll('#lines .line.playing')) r.classList.remove('playing'); };
+
+async function openSpeakers() {
+  cur = null; clearTimeout(timer); setHash('s'); UI.setActive('speakers'); selMode(true);
+  for (const el of document.querySelectorAll('.m.sel')) el.classList.remove('sel');
+  $('#main').innerHTML = `<div class="page-h"><div><h1>Speakers</h1><p>People recognised across meetings. Their voiceprint improves with every line you confirm or fix.</p></div></div><div class="skel" style="height:280px;border-radius:20px"></div>`;
+  let ss; try { ss = await api('speakers'); } catch (e) { return UI.err(e); }
+  $('#main').innerHTML = `${backBtn()}<div class="page-h"><div><h1>Speakers</h1><p>People recognised across meetings. Their voiceprint improves with every line you confirm or fix.</p></div></div>
+    <section class="bezel rise"><div class="core" style="overflow:auto">${ss.length ? `<table class="table"><thead><tr><th>Name</th><th>Lines</th><th>Meetings</th><th>Voice samples</th><th>Last heard</th><th style="width:200px">Merge</th></tr></thead><tbody id="sbody">
+    ${ss.map((s) => `<tr data-id="${s.id}"><td><div class="row" style="gap:12px">${UI.avatar(s.name, s.id)}<input class="namein" value="${esc(s.name)}" aria-label="Name"><span class="st"></span></div></td><td class="mono">${s.lines}</td><td class="mono">${s.meetings}</td><td class="mono">${s.voice_samples}</td><td class="dim" title="${when(s.last_heard)}">${s.last_heard ? UI.ago(s.last_heard) : '—'}</td>
+      <td><select class="select sm" aria-label="Merge ${esc(s.name)} into"><option value="">Merge into…</option>${ss.filter((o) => o.id !== s.id).map((o) => `<option value="${o.id}">${esc(o.name)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`
+      : `<div class="empty"><div class="em-ic">${icon('users')}</div><h4>No speakers yet</h4><p>People get added as the transcriber hears them.</p></div>`}</div></section>`;
+  if ($('#sbody')) UI.stagger($('#sbody'));
+  for (const tr of document.querySelectorAll('tr[data-id]')) {
+    const inp = $('input', tr);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
+    inp.onchange = (e) => api('speakers/' + tr.dataset.id, { method: 'PATCH', body: JSON.stringify({ name: e.target.value }) }).then(() => { UI.tickIn($('.st', tr)); tr.querySelector('.avatar').textContent = UI.initials(e.target.value); loadList(); }).catch(UI.err);
+    $('select', tr).onchange = async (e) => {
+      if (!e.target.value) return;
+      const into = ss.find((o) => o.id === +e.target.value);
+      if (!(await UI.confirm('Merge these two into one person?', { text: `“${inp.value}” becomes “${into?.name}”. Their lines and voice samples are combined.`, okText: 'Merge', danger: true }))) return (e.target.value = '');
+      try { await api(`speakers/${tr.dataset.id}/merge`, { method: 'POST', body: JSON.stringify({ into: +e.target.value }) }); UI.ok('Merged'); } catch (er) { UI.err(er); }
+      openSpeakers(); loadList();
+    };
+  }
+}
+
+async function search(q) {
+  q = String(q || '').trim(); if (!q) return;
+  cur = null; clearTimeout(timer); setHash('q=' + encodeURIComponent(q)); UI.setActive('transcripts'); selMode(true);
+  for (const el of document.querySelectorAll('.m.sel')) el.classList.remove('sel');
+  $('#main').innerHTML = `<div class="page-h"><div><h1>“${esc(q)}”</h1><p>Searching every transcript…</p></div></div><div class="res">${[...Array(4)].map(() => '<div class="skel" style="height:72px;border-radius:16px"></div>').join('')}</div>`;
+  let r; try { r = await api('search?q=' + encodeURIComponent(q)); } catch (e) { return UI.err(e); }
+  const re = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').split(/\s+/).join('|')})`, 'gi');
+  const hl = (s) => esc(s).replace(re, '<mark>$1</mark>');
+  $('#main').innerHTML = `${backBtn()}<div class="page-h"><div><h1>“${esc(q)}”</h1><p>${r.length} result${r.length === 1 ? '' : 's'} across all transcripts</p></div></div>` + (r.length ? `<div class="res" id="res">${r.map((x) => `<div class="card r item lift" data-m="${x.meeting_id}" role="button" tabindex="0">${UI.avatar(x.speaker || '?', [...String(x.speaker || '')].reduce((a, c) => a + c.charCodeAt(0), 0))}<div><div class="rh"><b>${esc(x.speaker || '?')}</b><span>${when(x.start_ms)}</span></div><div>${hl(x.text)}</div></div></div>`).join('')}</div>` : `<div class="empty"><div class="em-ic">${icon('search')}</div><h4>Nothing found</h4><p>Try fewer words, or a name.</p></div>`);
+  if ($('#res')) UI.stagger($('#res'));
+  for (const c of document.querySelectorAll('[data-m]')) { c.onclick = () => openMeeting(c.dataset.m); c.onkeydown = (e) => e.key === 'Enter' && openMeeting(c.dataset.m); }
+}
+
+function routeFromHash() {
+  const raw = location.hash.slice(1); if (raw === route) return; route = raw;
+  const h = new URLSearchParams(raw);
+  if (h.get('m')) openMeeting(h.get('m')); else if (raw === 's') openSpeakers(); else if (h.get('q')) search(h.get('q')); else showEmpty();
+}
+addEventListener('hashchange', routeFromHash);
+loadList().then(() => { if (!location.hash.slice(1)) showEmpty(); });
+routeFromHash();
+setInterval(loadList, 20000);
+</script>
+</body>
+</html>

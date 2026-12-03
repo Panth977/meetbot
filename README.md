@@ -1,0 +1,170 @@
+# MeetBot
+
+A self-hosted meeting bot for one person. It joins Google Meet, Microsoft Teams and Zoom calls from a link
+(or from its own Google Calendar, after you approve the invite), records everything the call produces, and
+turns it into transcripts with known speakers. It can also talk, chat, show images and share a web page in the
+call. One web app for you, a REST + websocket API and two MCP servers for your agents.
+
+Everything runs on your own server with `docker compose`, including speech-to-text, text-to-speech and speaker
+recognition (local open-source models, no per-minute fees).
+
+- **Calendar**: the bot's Google Calendar as a week view. Anyone can invite the bot; it joins only the meetings
+  you approve (one meeting, or every meeting of a recurring series), one minute before start.
+- **Live calls**: send the bot into any call with a link, watch it, make it speak or chat.
+- **Meeting view**: the recording with captions, a timeline of chat, screen shares, joins/leaves and your labels,
+  and a sidebar with the transcript (chat style, editable text and speaker per line), events, labels and
+  Markdown notes with links to moments and areas of the video.
+- **Speakers**: voiceprints that carry across meetings. Several people on one account (a room microphone) are
+  told apart by voice.
+- **Archive**: every call lives on disk; finished meetings can also be copied to the bot's Google Drive.
+- **MCP**: `join_call`, `speak`, `send_chat`, `get_frame`, `list_calendar`, `decide_meeting`, `get_transcript`,
+  `set_notes`, `add_label` and more, so an AI assistant can attend, take notes and act.
+
+> **Licences.** MeetBot's own code is Apache-2.0. It drives [Attendee](https://github.com/attendee-labs/attendee)
+> (the meeting-bot engine), which is **Elastic License 2.0**: you may run and modify it, but you may not offer it
+> to others as a hosted or managed service. MeetBot does not include Attendee's code; `setup` below clones it and
+> applies small patches (`patches/attendee.sh`). See [Third-party software](#third-party-software).
+
+## How it fits together
+
+```
+                    reverse proxy (TLS)  ──  /meeting/*   ─▶ gateway      (Node: calendar, calls, API, MCP, web app)
+                                         ──  /meeting/t/* ─▶ transcriber  (Node: transcripts, speakers, meeting view, MCP)
+                                         ──  /bot_sso/*   ─▶ Attendee     (Google Meet bot sign-in only)
+private network:
+  Attendee app / worker / scheduler / streamer   headless Chrome bots that join the calls (ELv2, cloned at setup)
+  Postgres, Redis, SeaweedFS (S3)                Attendee's state and recordings
+  embedder                                       speech service: Whisper, IndicConformer, Kokoro TTS, ECAPA voiceprints
+```
+
+| Folder | What |
+| --- | --- |
+| `gateway/` | bot service: join / subscribe / emit / msg API, websocket streams, calendar sync and auto-join, the call archive, MCP at `/meeting/mcp`, the calendar and live-calls pages |
+| `transcriber/` | watches the archive, transcribes each utterance, assigns speakers, meeting data (timeline, captions, labels, notes), optional Google Drive archive, MCP at `/meeting/t/mcp` |
+| `embedder/` | the local speech service (Python, CPU) |
+| `shared/` | login + bearer auth + a minimal MCP server (`kit.mjs`), Google service-account client (`google.mjs`), the design system (`ui.css`, `ui.js`); `prepare.sh` copies them into both services |
+| `patches/attendee.sh` | the patches MeetBot needs in Attendee (re-run after every Attendee update) |
+| `prepare.sh` | copies `shared/` into the services before a build |
+| `bootstrap.sh` | one-time: Attendee database, user, project, API key, S3 bucket |
+| `google-login.sh` | registers a Google Workspace user as the Meet bot's account (SAML SSO) |
+| `examples/Caddyfile` | reverse-proxy routes |
+| `tests/` | `e2e-meet.mjs` (live Google Meet test, needs a Chrome signed in as the host) and `two-voices.sh` (speaker split) |
+
+## Requirements
+
+- A Linux x86-64 server with Docker and Compose v2. About 1–1.5 GB of RAM per bot in a call, plus up to 5 GB
+  for the speech models while they transcribe (they load on demand and unload when idle). 4+ cores recommended.
+- A reverse proxy with TLS on a public host name (Caddy example included; a Cloudflare Tunnel in front works).
+  Attendee's bots and Google's sign-in need to reach `/bot_sso/*` on that host.
+- Optional: a Google Workspace user for the bot (signed-in bot, calendar, Drive), a Microsoft 365 user for
+  Teams meetings that block guests, a Zoom Marketplace app for Zoom.
+
+## Setup
+
+```sh
+git clone https://github.com/Panth977/meetbot && cd meetbot
+git clone https://github.com/attendee-labs/attendee attendee        # the engine (ELv2)
+sh patches/attendee.sh
+docker build -t meetbot-attendee:local attendee
+cp .env.example .env && chmod 600 .env && $EDITOR .env                # fill in the secrets
+docker network create edge                                            # shared with your reverse proxy
+sh prepare.sh                                                         # shared modules into both services
+docker compose up -d --build
+sh bootstrap.sh                                                       # Attendee user, API key, S3 bucket
+```
+
+Then add the routes from `examples/Caddyfile` to your proxy and open `https://<PUBLIC_HOST>/meeting/`. Sign in
+with `ADMIN_USER` / `ADMIN_PASS`. Programs and MCP clients send `Authorization: Bearer <MEETBOT_TOKEN>`
+(websocket clients that cannot set headers may add `?token=`).
+
+To run it on a remote server from your laptop instead: keep the checkout locally and use
+`DEPLOY_HOST=myserver DEPLOY_DIR=srv/meetbot ./deploy.sh [service…]` (rsync + build + up; `.env`, `data/`,
+`archive/` and `attendee/` stay on the server).
+
+Update Attendee: `cd attendee && git pull && cd .. && sh patches/attendee.sh && docker build -t meetbot-attendee:local attendee && docker compose up -d`.
+
+### A signed-in Google Meet bot (recommended for Meet)
+
+As a guest the bot shows up as "`BOT_NAME`" and the host must admit it every time; meetings that only allow
+signed-in users refuse it. A Workspace user fixes both and gives the bot a calendar and a Drive:
+
+1. In your Google Workspace, create a normal user for the bot (not a super admin: Google never lets super
+   admins sign in through third-party SSO). Put it in its own organisational unit.
+2. On the server: `sh google-login.sh bot@example.com`. It makes an SSO certificate in `data/sso/` and registers
+   the account with Attendee.
+3. Admin console › Security › SSO with third-party IdP: add a Legacy SSO profile with sign-in page
+   `https://<PUBLIC_HOST>/bot_sso/google_meet_sign_in`, sign-out page `…/bot_sso/google_meet_sign_out`
+   (the script prints both) and the certificate `data/sso/cert.pem`; assign the profile to the bot's
+   organisational unit.
+
+### Calendar and Drive (optional)
+
+1. In a Google Cloud project, enable the Calendar and Drive APIs and create a service account with a JSON key.
+   Put the key at `data/google/sa.json` (it is mounted read-only; never commit it).
+2. Admin console › Security › API controls › Domain-wide delegation: add the service account's client ID with
+   scopes `https://www.googleapis.com/auth/calendar` and `https://www.googleapis.com/auth/drive`.
+3. Set `GOOGLE_BOT_EMAIL` (the bot user) and, if you want the archive shared with you, `DRIVE_SHARE_WITH`.
+
+The calendar syncs every minute (and whenever you open it). Approving a meeting RSVPs "yes" for the bot;
+approved meetings with a Meet, Teams or Zoom link are joined one minute before start. Finished meetings go to
+the bot's Drive under `MeetBot/<date time> · <title> (<call id>)/` every 5 minutes.
+
+## Bot service API (`/meeting/api`)
+
+| Verb | Call | Notes |
+| --- | --- | --- |
+| join | `POST /api/join {url, name?, view?: gallery\|speaker, share?: bool, video?: bool, record?: bool}` | Only the link; logins live in `.env`. Returns `{id: "call_…", state}`. `share` reserves a browser for screen share; `video` streams per-person video frames to subscribers. |
+| subscribe | `WS /api/calls/:id/subscribe?events=…` or `WS /api/subscribe` (all calls) | events: `state chat participant speech screenshare utterance emit recording` (default) plus `audio.mixed audio.participant video` or `*`. Send `{type:"audio", pcm:<base64 16-bit mono>, sample_rate:16000}` to talk back in real time, `{type:"msg", text}`, `{type:"emit", …}`. |
+| emit | `POST /api/calls/:id/emit {type, …}` | `speak {text, lang: en\|hi, voice?}` · `audio {data\|url}` · `image {data\|url}` (camera) · `video {url}` · `screenshare {url}` / `page {url}` (needs `share` at join) · `stop_page` |
+| msg | `POST /api/calls/:id/msg {text, to_user_uuid?}` | meeting chat |
+| other | `GET /api/calls` · `GET /api/calls/:id` · `POST /api/calls/:id/leave` · `POST …/admit` · `GET …/file?path=recording.mp4` · `GET /api/calendar` · `POST /api/calendar/:id/decision` | |
+
+Archive per call (`archive/<date>-<call id>/`, written live): `call.json`, `events.jsonl`, `chat.jsonl`,
+`participants.json`, `audio/<participant>/<start-ms>.wav` + `utterances.jsonl` (one file per spoken sentence per
+person), `recording.mp4`.
+
+## Transcripts and speakers
+
+Every utterance is transcribed locally: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`small`,
+int8) detects the language and transcribes English; other languages go to AI4Bharat
+[IndicConformer](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual) (22 Indian languages;
+`STT_INDIC_DEFAULT` picks the language when Whisper is unsure, e.g. `gu` because Whisper confuses Gujarati with
+Hindi). About 2–4 s per line on a CPU. By default it waits until no call is live (`STT_DURING_CALLS=true` to
+change). `STT_ENGINE=sarvam` uses the paid Sarvam API instead.
+
+Each line's voice is embedded (SpeechBrain ECAPA) and assigned to a **speaker**, a person known across meetings:
+platform name match (checked against the voice), else a voice match ≥ `VOICE_MATCH` (0.72), else a new speaker.
+Corrections teach the voiceprint. Several people on one account are split by voice: same voice
+(≥ `VOICE_SAME` 0.5) → same speaker, clearly different (< `VOICE_SPLIT` 0.3) → "<name> · voice N" (rename it once).
+Every edit is kept in a history.
+
+Speech for `speak` comes from [Kokoro](https://github.com/thewh1teagle/kokoro-onnx) (English, Hindi).
+
+## Limits
+
+- **Google Meet**: a guest bot must be admitted by the host. A signed-in bot from the same organisation as the
+  meeting joins directly; from outside, the host admits it once per meeting.
+- **Teams** meetings that block anonymous users need `TEAMS_LOGIN=true` and a bot Microsoft 365 login.
+- **Zoom** needs a Zoom Marketplace app (Meeting SDK) and an on-behalf-of token: the bot can only stay while
+  its owner is in the call (Zoom's rule since March 2026).
+- Speaker splitting on one shared microphone works well on clean audio; real rooms are harder.
+- Recording people may require their consent where you live. The bot announces itself by name; tell people.
+
+## Third-party software
+
+| Component | Licence | How it is used |
+| --- | --- | --- |
+| [Attendee](https://github.com/attendee-labs/attendee) | Elastic License 2.0 | cloned at setup, patched by `patches/attendee.sh`, never redistributed here |
+| [faster-whisper](https://github.com/SYSTRAN/faster-whisper) + Whisper weights | MIT | speech-to-text (English, language detection) |
+| [IndicConformer 600M](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual) (AI4Bharat) | MIT | speech-to-text (Indian languages); `IC_MODEL` points at a public copy of the gated repo by default |
+| [SpeechBrain](https://github.com/speechbrain/speechbrain) + `spkrec-ecapa-voxceleb` | Apache-2.0 | speaker embeddings |
+| [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) | Apache-2.0 / MIT | text-to-speech |
+| [SeaweedFS](https://github.com/seaweedfs/seaweedfs) | Apache-2.0 | S3 storage for recordings |
+| PostgreSQL, Redis (official images) | their own licences | Attendee's database and queue |
+| [ws](https://github.com/websockets/ws) | MIT | websockets in the gateway |
+
+Models are downloaded on first use into `data/models/` and are not part of this repository.
+
+## License
+
+Apache-2.0 for the code in this repository (see `LICENSE`). Attendee and the models keep their own licences.

@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06070a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cdefs%3E%3ClinearGradient id=%27g%27 x1=%270%27 y1=%270%27 x2=%271%27 y2=%271%27%3E%3Cstop offset=%270%27 stop-color=%27%23a9b4ff%27/%3E%3Cstop offset=%271%27 stop-color=%27%235145d6%27/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%2732%27 height=%2732%27 rx=%279%27 fill=%27url(%23g)%27/%3E%3Cpath d=%27M8 14v4M12 10v12M16 13v6M20 8v16M24 14v4%27 stroke=%27white%27 stroke-width=%272.2%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+<title>Meeting · Live calls</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap">
+<link rel="stylesheet" href="ui.css?v=1796240105">
+<style>
+  body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  main { flex: 1; min-height: 0; display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 20px; padding: 4px 20px 0; }
+  .rail { min-height: 0; overflow: auto; padding: 0 4px 20px; margin: 0 -4px; display: flex; flex-direction: column; gap: 16px; }
+  #detail { min-height: 0; overflow: auto; padding: 0 4px 28px; margin: 0 -4px; }
+  .join .core { padding: 18px; display: grid; gap: 14px; }
+  .jh { display: flex; gap: 12px; align-items: center; }
+  .jic { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: var(--acc); background: var(--acc-soft); border: 1px solid var(--acc-ring); box-shadow: var(--inset); }
+  .jh h2 { font-size: 16px; } .jh p { font-size: 12.5px; color: var(--fg-3); }
+  #joinForm { display: grid; gap: 10px; }
+  .urlrow { position: relative; }
+  #jplat { position: absolute; right: 8px; top: 50%; transform: translateY(-50%) scale(.9); opacity: 0; transition: opacity var(--d2) var(--ease), transform var(--d3) var(--spring); pointer-events: none; }
+  #jplat.show { opacity: 1; transform: translateY(-50%) scale(1); }
+  .opts { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  #jmsg { font-size: 12.5px; min-height: 0; }
+  .rail-h { display: flex; align-items: center; gap: 8px; padding: 4px 6px 0; }
+  #calls { display: grid; gap: 4px; }
+  .call { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; align-items: center; }
+  .ptile { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; color: var(--fg-2); background: var(--s2); border: 1px solid var(--line); flex: none; }
+  .ptile.live { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
+  .ptile.lg { width: 48px; height: 48px; border-radius: 14px; }
+  .call .ct { font-weight: 600; font-size: 13.5px; letter-spacing: -.01em; }
+  .call .cu { font: 400 11.5px/1.4 var(--mono); color: var(--fg-3); }
+
+  .mback { display: none !important; }
+  .dhead { display: flex; gap: 16px; align-items: flex-start; padding: 6px 0 20px; }
+  .dhead h1 { font-size: 24px; letter-spacing: -.03em; line-height: 1.2; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 6px; font-size: 13px; color: var(--fg-3); }
+  .meta a { color: var(--fg-2); } .meta a:hover { color: var(--acc); }
+  .meta .sep { width: 3px; height: 3px; border-radius: 9px; background: var(--fg-4); }
+  .errbox { margin-top: 10px; display: flex; gap: 8px; align-items: flex-start; padding: 10px 12px; border-radius: 12px; font-size: 13px; background: var(--bad-soft); color: #ffb0b0; border: 1px solid var(--bad-line); }
+  .stack { display: grid; gap: 16px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .act .core { padding: 16px; display: grid; gap: 14px; }
+  .act-h { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .act-h h3 { font-size: 15px; letter-spacing: -.015em; margin-right: auto; display: flex; align-items: center; gap: 8px; }
+  .apane { display: none; gap: 8px; align-items: center; } .apane.on { display: flex; animation: rise var(--d3) var(--ease) both; }
+  .apane .field { flex: 1; }
+  .apane .select { width: 130px; }
+  .filepick { flex: 1; display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 12px; border-radius: 10px; border: 1px dashed var(--line-3); color: var(--fg-2); cursor: pointer; font-size: 13px; transition: border-color var(--d2), background var(--d2); min-width: 0; }
+  .filepick:hover { border-color: var(--acc); background: var(--acc-soft); color: var(--fg); }
+  .filepick input { display: none; }
+  .stage { padding: 5px; } .stage video { display: block; width: 100%; border-radius: 15px; background: #000; max-height: 60vh; }
+  .people { display: flex; flex-wrap: wrap; gap: 8px; }
+  .person { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 99px; background: var(--s1); border: 1px solid var(--line); font-size: 13px; }
+  .person.left { opacity: .55; }
+  .person .ld { width: 7px; height: 7px; border-radius: 9px; background: var(--ok); color: var(--ok); }
+  .log { max-height: 340px; overflow: auto; display: grid; gap: 2px; align-content: start; }
+  .cmsg { display: flex; gap: 10px; padding: 8px; border-radius: 12px; }
+  .cmsg:hover { background: var(--s1); }
+  .cmsg .cn { font-weight: 600; font-size: 13px; } .cmsg .cx { font-size: 13.5px; color: var(--fg); word-break: break-word; }
+  .t { font: 500 11px/1 var(--mono); color: var(--fg-3); font-variant-numeric: tabular-nums; }
+  .utt { display: grid; grid-template-columns: auto auto 1fr auto; gap: 12px; align-items: center; padding: 7px 8px; border-radius: 12px; }
+  .utt:hover { background: var(--s1); }
+  .pbtn { width: 30px; height: 30px; border-radius: 99px; display: grid; place-items: center; border: 1px solid var(--line-2); background: var(--s2); color: var(--fg); cursor: pointer; transition: transform var(--d1) var(--ease), background var(--d2), border-color var(--d2); }
+  .pbtn:hover { background: var(--acc-soft); border-color: var(--acc-ring); color: #c4cbff; }
+  .pbtn:active { transform: scale(.92); }
+  .pbtn svg { width: 13px; height: 13px; }
+  .utt.playing .pbtn { background: var(--acc-2); border-color: var(--acc); color: #fff; }
+  .eq { display: inline-flex; gap: 2px; align-items: flex-end; height: 12px; opacity: 0; transition: opacity var(--d2); }
+  .eq i { width: 2px; background: var(--acc); border-radius: 2px; height: 100%; transform-origin: bottom; animation: eq .9s var(--ease) infinite alternate; }
+  .eq i:nth-child(2) { animation-delay: -.3s; } .eq i:nth-child(3) { animation-delay: -.6s; }
+  .utt.playing .eq { opacity: 1; }
+  @keyframes eq { from { transform: scaleY(.25); } to { transform: scaleY(1); } }
+  .evl { position: relative; display: grid; gap: 0; }
+  .evr { display: grid; grid-template-columns: 96px 14px 1fr; gap: 10px; align-items: center; padding: 6px 4px; font-size: 13px; color: var(--fg-2); }
+  .evr .nd { width: 7px; height: 7px; border-radius: 9px; background: var(--fg-4); justify-self: center; box-shadow: 0 0 0 3px rgba(255,255,255,.03); }
+  .evr.k-state .nd { background: var(--acc); } .evr.k-emit .nd { background: var(--ok); } .evr.k-chat .nd { background: var(--info); } .evr.k-part .nd { background: var(--vio); }
+  .card-h .count { margin-left: auto; }
+  @media (max-width: 1100px) { .grid2 { grid-template-columns: 1fr; } main { grid-template-columns: 330px minmax(0,1fr); } }
+  @media (max-width: 760px) {
+    body { height: auto; overflow: visible; }
+    main { display: block; padding: 0 12px; }
+    .rail { overflow: visible; margin: 0; padding: 0; }
+    #detail { overflow: visible; margin: 0; padding: 0; }
+    body.has-sel .rail, body:not(.has-sel) #detail { display: none; }
+    .mback { display: inline-flex !important; margin-bottom: 10px; }
+    .dhead > .ptile { display: none; }
+    .dhead { flex-wrap: wrap; } .dhead .acts { width: 100%; } .dhead .acts .btn { flex: 1; }
+    .dhead h1 { font-size: 20px; }
+    .apane { flex-wrap: wrap; } .apane .select { width: auto; flex: 1; }
+    .utt { grid-template-columns: auto 1fr auto; } .utt .t { display: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <aside class="rail">
+    <section class="bezel join"><div class="core">
+      <div class="jh"><div class="jic"><i data-icon="bot" class="i20"></i></div><div><h2>Send the bot</h2><p>Paste a Meet, Teams or Zoom link. It joins in seconds.</p></div></div>
+      <form id="joinForm" autocomplete="off">
+        <div class="urlrow input-icon"><i data-icon="link"></i><input id="jurl" class="field" placeholder="Meeting link" required aria-label="Meeting link" inputmode="url"><span class="chip acc sm" id="jplat"></span></div>
+        <input id="jname" class="field" placeholder="Bot name (default)" aria-label="Bot name">
+        <div class="opts">
+          <div class="seg" id="jviewSeg" role="radiogroup" aria-label="Layout the bot sees"><button type="button" data-v="gallery" class="on" role="radio">Gallery</button><button type="button" data-v="speaker" role="radio">Speaker</button></div>
+          <label class="switch" title="Reserve a browser so the bot can share a page later"><input type="checkbox" id="jshare"><span class="track"></span>Screen share</label>
+        </div>
+        <input type="hidden" id="jview" value="gallery">
+        <button class="btn primary lg" id="jsend"><span class="hide-busy"><i data-icon="send"></i></span>Send bot</button>
+        <span class="muted" id="jmsg"></span>
+      </form>
+    </div></section>
+    <div class="rail-h"><span class="eyebrow">Recent calls</span><span class="count" id="ncalls"></span></div>
+    <div id="calls"></div>
+  </aside>
+  <section id="detail"></section>
+</main>
+<script src="ui.js?v=1796240105"></script>
+<script>
+const { icon, esc } = UI;
+const $ = (s, el = document) => el.querySelector(s);
+const time = (ms) => ms ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+const day = (ms) => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+const LIVE = ['joined_recording', 'joined_not_recording', 'joined_recording_paused', 'joined_recording_permission_denied'];
+const human = (s) => String(s || '').replace(/_/g, ' ');
+const pill = (s) => { const live = LIVE.includes(s); return `<span class="chip sm ${live ? 'ok live' : s === 'fatal_error' ? 'bad' : /wait|joining|staged|ready/.test(s) ? 'warn' : s === 'ended' ? 'info' : ''}"><span class="dot"></span>${esc(human(s))}</span>`; };
+const plat = { google_meet: 'Meet', teams: 'Teams', zoom: 'Zoom', webex: 'Webex' };
+let sel = new URLSearchParams(location.hash.slice(1)).get('c'), ws, listDrawn = false;
+
+UI.shell({ active: 'calls', root: '' });
+UI.hydrate();
+UI.bindSeg($('#jviewSeg'), (b) => { $('#jview').value = b.dataset.v; });
+
+async function api(path, opt = {}) {
+  const r = await fetch('api/' + path, { ...opt, headers: { 'content-type': 'application/json', ...(opt.headers || {}) } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+
+// platform detection as you paste
+$('#jurl').addEventListener('input', () => {
+  const u = $('#jurl').value, p = /meet\.google\./.test(u) ? 'Google Meet' : /teams\.(microsoft|live)\./.test(u) ? 'Teams' : /zoom\.us/.test(u) ? 'Zoom' : /webex/.test(u) ? 'Webex' : '';
+  $('#jplat').textContent = p; $('#jplat').classList.toggle('show', !!p);
+});
+
+const skelList = () => [...Array(4)].map(() => `<div class="item call"><div class="skel" style="width:36px;height:36px;border-radius:11px"></div><div style="display:grid;gap:7px"><div class="skel line" style="width:50%"></div><div class="skel line" style="width:80%;height:8px"></div></div><span></span></div>`).join('');
+$('#calls').innerHTML = skelList();
+
+async function loadCalls() {
+  let calls;
+  try { calls = await api('calls'); } catch (e) { if (!listDrawn) $('#calls').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't load calls</h4><p>${esc(e.message)}</p></div>`; return; }
+  $('#ncalls').textContent = calls.length || '';
+  $('#calls').innerHTML = calls.map((c) => { const live = LIVE.includes(c.state);
+    return `<div class="item call ${c.id === sel ? 'sel' : ''}" data-id="${c.id}" role="button" tabindex="0" aria-label="${esc(c.title || plat[c.platform] || c.platform)} call, ${esc(human(c.state))}">
+      <span class="ptile ${live ? 'live' : ''}">${icon(live ? 'live' : 'video')}</span>
+      <div style="min-width:0"><div class="ct ellipsis">${esc(c.title || (plat[c.platform] || c.platform) + ' call')}</div><div class="cu ellipsis">${esc(c.url.replace(/^https?:\/\//, ''))}</div><div class="cu">${day(c.created_at)}</div></div>
+      ${pill(c.state)}</div>`; }).join('') || `<div class="empty"><div class="em-ic">${icon('phone')}</div><h4>No calls yet</h4><p>Paste a link above and the bot will join and record.</p></div>`;
+  if (!listDrawn) UI.stagger($('#calls'));
+  listDrawn = true;
+  for (const el of document.querySelectorAll('.call[data-id]')) { el.onclick = () => open(el.dataset.id); el.onkeydown = (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open(el.dataset.id)); }
+}
+
+$('#joinForm').onsubmit = (e) => {
+  e.preventDefault();
+  UI.busy($('#jsend'), async () => {
+    $('#jmsg').textContent = '';
+    try {
+      const c = await api('join', { method: 'POST', body: JSON.stringify({ url: $('#jurl').value.trim(), name: $('#jname').value.trim() || undefined, view: $('#jview').value, share: $('#jshare').checked }) });
+      $('#jmsg').textContent = 'Bot is on its way. Admit it in the meeting.'; $('#jurl').value = ''; $('#jplat').classList.remove('show');
+      UI.ok('Bot is on its way. Admit it in the meeting.');
+      await loadCalls(); open(c.id);
+    } catch (err) { $('#jmsg').textContent = err.message; UI.err(err.message); }
+  });
+};
+
+const emptyDetail = () => `<div class="empty" style="min-height:60vh"><div class="em-ic">${icon('live', 'i20')}</div><h4>No call selected</h4><p>Pick a call on the left to see its people, chat and speech — or send the bot into a new one.</p></div>`;
+
+async function open(id, { quiet } = {}) {
+  sel = id; history.replaceState(null, '', '#c=' + id);
+  for (const el of document.querySelectorAll('.call')) el.classList.toggle('sel', el.dataset.id === id);
+  if (!quiet) $('#detail').innerHTML = `<div class="dhead"><div class="skel" style="width:48px;height:48px;border-radius:14px"></div><div class="grow" style="display:grid;gap:10px"><div class="skel line" style="width:40%;height:16px"></div><div class="skel line" style="width:60%"></div></div></div><div class="stack"><div class="skel" style="height:140px;border-radius:20px"></div><div class="grid2"><div class="skel" style="height:160px;border-radius:16px"></div><div class="skel" style="height:160px;border-radius:16px"></div></div></div>`;
+  document.body.classList.add('has-sel'); if (!quiet && matchMedia('(max-width: 760px)').matches) scrollTo(0, 0);
+  let c;
+  try { c = await api('calls/' + id); } catch (e) { $('#detail').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't open this call</h4><p>${esc(e.message)}</p></div>`; return; }
+  if (sel !== id) return;
+  const live = !['ended', 'fatal_error', 'data_deleted'].includes(c.state);
+  const rec = !live && c.events.some((e) => e.type === 'recording_saved');
+  $('#detail').innerHTML = `<button class="btn sm ghost mback" id="mback">${icon('back', 'i14')}All calls</button>
+    <div class="dhead">
+      <span class="ptile lg ${LIVE.includes(c.state) ? 'live' : ''}">${icon(LIVE.includes(c.state) ? 'live' : 'video', 'i20')}</span>
+      <div class="grow"><h1>${esc(c.title || (plat[c.platform] || c.platform) + ' call')}</h1>
+        <div class="meta"><span>${icon('bot', 'i14')} ${esc(c.bot_name)}</span><span class="sep"></span><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url.replace(/^https?:\/\//, ''))}</a><span class="sep"></span><span>${day(c.created_at)}</span><span id="st">${pill(c.state)}</span></div>
+        ${c.error ? `<div class="errbox">${icon('alert')}<span>${esc(c.error)}</span></div>` : ''}</div>
+      <div class="row acts">${live ? `<button class="btn danger" id="leave">${icon('logout')}Leave</button>` : ''}<a class="btn primary" href="t/meeting.html#m=${c.id}">${icon('play')}Open meeting</a></div>
+    </div>
+    <div class="stack" id="stack">
+    ${live ? `<section class="bezel act"><div class="core">
+      <div class="act-h"><h3>${icon('sparkle')}Act in the call</h3>
+        <div class="seg" id="actSeg" role="tablist"><button data-a="say" class="on" role="tab">${icon('mic', 'i14')}Speak</button><button data-a="chat" role="tab">${icon('message', 'i14')}Chat</button><button data-a="page" role="tab">${icon('monitor', 'i14')}Share page</button><button data-a="img" role="tab">${icon('image', 'i14')}Camera</button></div></div>
+      <div class="apane on" data-a="say"><input id="say" class="field" placeholder="Say out loud…" aria-label="Text to speak"><select id="lang" class="select" aria-label="Language"><option value="en">English</option><option value="gu">ગુજરાતી</option><option value="hi">हिन्दी</option></select><button class="btn primary" id="sayb">${icon('mic')}Speak</button></div>
+      <div class="apane" data-a="chat"><input id="chat" class="field" placeholder="Chat message…" aria-label="Chat message"><button class="btn primary" id="chatb">${icon('send')}Send</button></div>
+      <div class="apane" data-a="page"><input id="page" class="field" placeholder="https:// page to share as screen" aria-label="Page URL"><button class="btn" id="pageb">${icon('monitor')}Share</button><button class="btn ghost" id="pagestop">${icon('stop')}Stop</button></div>
+      <div class="apane" data-a="img"><label class="filepick">${icon('image')}<span class="ellipsis" id="imgname">Choose a PNG or JPEG…</span><input type="file" id="img" accept="image/png,image/jpeg"></label><button class="btn" id="imgb">${icon('video')}Show as camera</button></div>
+      <span class="muted" id="actmsg" style="font-size:12px"></span>
+    </div></section>` : ''}
+    ${rec ? `<section class="bezel stage"><video controls preload="metadata" playsinline src="api/calls/${c.id}/file?path=recording.mp4"></video></section>` : ''}
+    <div class="grid2">
+      <section class="card"><div class="card-h"><h3>People</h3><span class="count" id="npeople">${Object.keys(c.participants || {}).length || ''}</span></div><div class="card-b"><div class="people" id="people">${people(c.participants)}</div></div></section>
+      <section class="card"><div class="card-h"><h3>Chat</h3><span class="count">${c.chat.length || ''}</span></div><div class="card-b"><div class="log" id="chatlog">${c.chat.map(chatLine).join('') || emptyLine('No messages.')}</div></div></section>
+    </div>
+    <section class="card"><div class="card-h"><h3>Speech · per person, archived</h3><span class="count">${c.utterances.length || ''}</span></div><div class="card-b"><div class="log" id="utts">${c.utterances.slice().reverse().map((u) => utt(c, u)).join('') || emptyLine('Nothing yet.')}</div></div></section>
+    <section class="card"><div class="card-h"><h3>Events</h3><span class="count">${c.events.length || ''}</span></div><div class="card-b"><div class="log evl" id="evlog">${c.events.slice().reverse().map(evLine).join('')}</div></div></section>
+    </div>`;
+  if (!quiet) UI.stagger($('#stack'));
+  $('#mback').onclick = () => { sel = null; history.replaceState(null, '', location.pathname); document.body.classList.remove('has-sel'); if (ws) { ws.onclose = null; ws.close(); UI.chip('ws', ''); } for (const el of document.querySelectorAll('.call.sel')) el.classList.remove('sel'); $('#detail').innerHTML = emptyDetail(); };
+  bindUtts($('#utts'));
+  const act = (btn, fn, done) => () => UI.busy(btn, async () => { try { await fn(); UI.ok(done); } catch (e) { UI.err(e.message); } });
+  if (live) {
+    UI.bindSeg($('#actSeg'), (b) => { for (const p of document.querySelectorAll('.apane')) p.classList.toggle('on', p.dataset.a === b.dataset.a); setTimeout(() => $(`.apane[data-a="${b.dataset.a}"] input`)?.focus(), 30); });
+    $('#leave').onclick = async () => { if (!(await UI.confirm('Make the bot leave this call?', { text: 'The recording is saved when the call ends.', okText: 'Leave', danger: true }))) return; act($('#leave'), () => api(`calls/${id}/leave`, { method: 'POST' }), 'The bot is leaving')(); };
+    $('#sayb').onclick = act($('#sayb'), async () => { if (!$('#say').value.trim()) throw new Error('Type something to say'); await api(`calls/${id}/emit`, { method: 'POST', body: JSON.stringify({ type: 'speak', text: $('#say').value, lang: $('#lang').value }) }); $('#say').value = ''; }, 'Said it');
+    $('#chatb').onclick = act($('#chatb'), async () => { if (!$('#chat').value.trim()) throw new Error('Type a message'); await api(`calls/${id}/msg`, { method: 'POST', body: JSON.stringify({ text: $('#chat').value }) }); $('#chat').value = ''; }, 'Message sent');
+    $('#pageb').onclick = act($('#pageb'), () => api(`calls/${id}/emit`, { method: 'POST', body: JSON.stringify({ type: 'screenshare', url: $('#page').value }) }), 'Sharing the page');
+    $('#pagestop').onclick = act($('#pagestop'), () => api(`calls/${id}/emit`, { method: 'POST', body: JSON.stringify({ type: 'stop_page' }) }), 'Stopped sharing');
+    $('#img').onchange = () => ($('#imgname').textContent = $('#img').files[0]?.name || 'Choose a PNG or JPEG…');
+    $('#imgb').onclick = act($('#imgb'), async () => { const f = $('#img').files[0]; if (!f) throw new Error('Pick an image first'); await fetch(`api/calls/${id}/upload_image`, { method: 'POST', headers: { 'content-type': f.type }, body: f }).then(async (r) => { if (!r.ok) throw new Error((await r.json()).error); }); }, 'Showing the image as camera');
+    $('#say').onkeydown = (e) => e.key === 'Enter' && $('#sayb').click();
+    $('#chat').onkeydown = (e) => e.key === 'Enter' && $('#chatb').click();
+    $('#page').onkeydown = (e) => e.key === 'Enter' && $('#pageb').click();
+  }
+  subscribe(id);
+}
+const emptyLine = (t) => `<span class="dim" style="font-size:13px;padding:6px 8px">${t}</span>`;
+const people = (p) => Object.entries(p || {}).map(([u, x], i) => `<span class="person ${x.left_at ? 'left' : ''}" title="${esc(u)}">${UI.avatar(x.name || u, i, 'sm')}${esc(x.name || u)}${x.is_host ? ' <span class="chip sm">host</span>' : ''}${x.left_at ? '' : '<span class="ld"></span>'}</span>`).join('') || emptyLine('Nobody yet.');
+const chatLine = (m) => `<div class="cmsg">${UI.avatar(m.sender_name || '?', [...String(m.sender_name || '')].reduce((a, c) => a + c.charCodeAt(0), 0), 'sm')}<div class="grow"><div class="row"><span class="cn">${esc(m.sender_name || '')}</span><span class="t">${time(m.timestamp_ms || m.at)}</span></div><div class="cx">${esc(m.text)}</div></div></div>`;
+const utt = (c, u) => `<div class="utt"><button class="pbtn" data-src="api/calls/${c.id || c.call_id}/file?path=${encodeURIComponent(u.file)}" aria-label="Play">${icon('play')}</button><span class="t">${time(u.start_ms)}</span><span class="ellipsis"><b style="font-weight:600">${esc(u.name || u.participant_uuid)}</b></span><span class="row"><span class="eq"><i></i><i></i><i></i></span><span class="t">${((u.end_ms - u.start_ms) / 1000).toFixed(1)} s</span></span></div>`;
+function evLine(e) {
+  const d = e.data || {};
+  const what = e.type === 'bot.state_change' ? `state → ${d.new_state} ${d.event_type || ''}` : e.type?.startsWith('participant_events') ? `${d.participant_name}: ${d.event_type}` : e.type === 'emit' ? `emit ${e.kind}${e.text ? ': ' + e.text : ''}` : e.type === 'chat_messages.update' ? `chat: ${d.sender_name}` : e.type;
+  const k = e.type === 'bot.state_change' ? 'state' : e.type?.startsWith('participant') ? 'part' : e.type === 'emit' ? 'emit' : e.type?.startsWith('chat') ? 'chat' : '';
+  return `<div class="evr k-${k}"><span class="t">${time(e.at)}</span><span class="nd"></span><span>${esc(what)}</span></div>`;
+}
+
+// one shared audio element for utterance playback
+const player = new Audio(); let playingBtn = null;
+player.onended = player.onpause = () => { playingBtn?.closest('.utt')?.classList.remove('playing'); if (playingBtn) playingBtn.innerHTML = icon('play'); playingBtn = null; };
+function bindUtts(box) {
+  box.onclick = (e) => {
+    const b = e.target.closest('.pbtn'); if (!b) return;
+    if (playingBtn === b) { player.pause(); return; }
+    player.pause(); player.src = b.dataset.src; player.play().then(() => { playingBtn = b; b.innerHTML = icon('pause'); b.closest('.utt').classList.add('playing'); }).catch((err) => UI.err('Could not play: ' + err.message));
+  };
+}
+
+function subscribe(id) {
+  if (ws) { ws.onclose = null; ws.close(); }
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${location.pathname.replace(/[^/]*$/, '')}api/calls/${id}/subscribe`);
+  ws.onopen = () => UI.chip('ws', `<span class="chip acc live" id="conn" title="Live updates for this call"><span class="dot"></span><span class="lbl">Live feed</span></span>`);
+  ws.onclose = () => UI.chip('ws', '');
+  ws.onmessage = (m) => {
+    const e = JSON.parse(m.data);
+    if (e.type === 'hello') return;
+    if (e.type === 'state') { $('#st') && ($('#st').innerHTML = pill(e.state)); loadCalls(); if (['ended', 'fatal_error'].includes(e.state) || e.state.startsWith('joined')) setTimeout(() => open(id, { quiet: true }), 400); }
+    if (e.type === 'recording') setTimeout(() => open(id, { quiet: true }), 400);
+    const add = (box, html, where) => { if (!box) return; box.querySelector(':scope > .dim')?.remove(); box.insertAdjacentHTML(where, html); const el = where === 'beforeend' ? box.lastElementChild : box.firstElementChild; el?.classList.add('flash'); if (where === 'beforeend') box.scrollTop = box.scrollHeight; };
+    if (e.type === 'chat') add($('#chatlog'), chatLine({ ...e, timestamp_ms: e.at }), 'beforeend');
+    if (e.type === 'utterance') add($('#utts'), utt({ id }, e), 'afterbegin');
+    if (e.type === 'participant') api('calls/' + id).then((c) => { $('#people').innerHTML = people(c.participants); $('#npeople').textContent = Object.keys(c.participants || {}).length || ''; });
+    add($('#evlog'), evLine({ type: e.type === 'state' ? 'bot.state_change' : e.type, at: e.at, data: { new_state: e.state, event_type: e.event, participant_name: e.name, sender_name: e.sender_name }, kind: e.kind, text: e.text }), 'afterbegin');
+  };
+}
+
+$('#detail').innerHTML = sel ? '' : emptyDetail();
+loadCalls().then(() => sel && open(sel));
+setInterval(loadCalls, 15000);
+</script>
+</body>
+</html>
