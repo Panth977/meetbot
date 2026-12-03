@@ -145,6 +145,10 @@ unchanged, and it shows up in the calendar and in Transcripts.
   plus the room audio, aligned on the server clock. One MP4 like a bot's.
 - **Stop** keeps taking the devices' last chunks for 10 s (MediaRecorder flushes on stop), then builds the recording; a
   session's recording can be rebuilt from the Rooms tab.
+- **Noise and echo.** Each device card shows how far speech stands above the room's noise (dB, last 30 s) and
+  flags noisy mics. The recording's sound is cleaned per room: *Noise* ([DeepFilterNet 3](https://github.com/Rikorose/DeepFilterNet),
+  default) or *Noise + echo* (WPE dereverberation first, [nara_wpe](https://github.com/fgnt/nara_wpe)), or *Off*.
+  Transcripts use `STT_DENOISE` (chosen by benchmark, see `bench/README.md`).
 - **Auto-stop** after N minutes without data from any device (default 10, 0 = never).
 - **Example device**: `/meeting/device/` turns any phone, tablet or laptop browser into a device. Each device in
   the Rooms tab has a QR code (`/meeting/device/#server=…&token=…`, static until you rotate the token): scan it,
@@ -241,6 +245,9 @@ Speech for `speak` comes from [Kokoro](https://github.com/thewh1teagle/kokoro-on
 | [SpeechBrain](https://github.com/speechbrain/speechbrain) + `spkrec-ecapa-voxceleb` | Apache-2.0 | speaker embeddings |
 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) via [llama.cpp](https://github.com/ggml-org/llama.cpp) | Apache-2.0 / MIT | speech-to-text for code-mixed and English-heavy speech (optional, GPU) |
 | [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | cutting speech at pauses |
+| [DeepFilterNet 3](https://github.com/Rikorose/DeepFilterNet) | MIT / Apache-2.0 | removing background noise |
+| [nara_wpe](https://github.com/fgnt/nara_wpe) | MIT | removing room echo (dereverberation) |
+| [noisereduce](https://github.com/timsainb/noisereduce) | MIT | spectral gating (alternative clean-up) |
 | [SpeechBrain VoxLingua107 ECAPA](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) | Apache-2.0 | language identification |
 | [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) | Apache-2.0 / MIT | text-to-speech |
 | [SeaweedFS](https://github.com/seaweedfs/seaweedfs) | Apache-2.0 | S3 storage for recordings |

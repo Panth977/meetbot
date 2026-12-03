@@ -188,7 +188,7 @@ async function open(id, { quiet } = {}) {
   try { r = await api('rooms/' + id); } catch (e) { $('#detail').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't open this room</h4><p>${esc(e.message)}</p></div>`; return; }
   if (sel !== id) return;
   const was = room; room = r;
-  if (quiet && was && was.id === r.id && !!was.live === !!r.live && was.devices.map((d) => d.id + d.name + JSON.stringify(d.caps)).join() === r.devices.map((d) => d.id + d.name + JSON.stringify(d.caps)).join() && was.sessions.length === r.sessions.length && JSON.stringify(was.sessions.map((s) => [s.recording, s.composing, s.utterances])) === JSON.stringify(r.sessions.map((s) => [s.recording, s.composing, s.utterances])) && was.mic_mode === r.mic_mode && was.idle_stop_min === r.idle_stop_min) return patch(r);
+  if (quiet && was && was.id === r.id && !!was.live === !!r.live && was.devices.map((d) => d.id + d.name + JSON.stringify(d.caps)).join() === r.devices.map((d) => d.id + d.name + JSON.stringify(d.caps)).join() && was.sessions.length === r.sessions.length && JSON.stringify(was.sessions.map((s) => [s.recording, s.composing, s.utterances])) === JSON.stringify(r.sessions.map((s) => [s.recording, s.composing, s.utterances])) && was.mic_mode === r.mic_mode && was.clean === r.clean && was.idle_stop_min === r.idle_stop_min) return patch(r);
   draw(r, !quiet);
 }
 
@@ -215,6 +215,7 @@ function draw(r, animate) {
       <section class="card"><div class="settings">
         <span class="eyebrow">Room settings</span>
         <label>Two mics hear one voice<div class="seg" id="micSeg" role="radiogroup" aria-label="Mic mode"><button type="button" data-v="loudest" class="${r.mic_mode !== 'all' ? 'on' : ''}" role="radio">Keep loudest</button><button type="button" data-v="all" class="${r.mic_mode === 'all' ? 'on' : ''}" role="radio">Keep all</button></div></label>
+        <label title="Applied to the recording's sound">Clean-up<div class="seg" id="cleanSeg" role="radiogroup" aria-label="Recording clean-up"><button type="button" data-v="off" class="${r.clean === 'off' ? 'on' : ''}" role="radio">Off</button><button type="button" data-v="noise" class="${(r.clean || 'noise') === 'noise' ? 'on' : ''}" role="radio">Noise</button><button type="button" data-v="noise+echo" class="${r.clean === 'noise+echo' ? 'on' : ''}" role="radio">Noise + echo</button></div></label>
         <label>Auto-stop after <input class="field sm" id="idle" type="number" min="0" max="240" value="${r.idle_stop_min}"> min silence <span class="hint">(0 = never)</span></label>
       </div></section>
       <div><div class="sect-h"><span class="eyebrow">Sessions</span><span class="count">${r.sessions.length || ''}</span></div>
@@ -230,6 +231,7 @@ const devCard = (d) => `<div class="card dev ${d.online ? 'on' : ''}" data-dev="
     <span class="chip sm ${d.online ? 'ok' : ''}" data-k="dot"><span class="dot"></span>${d.online ? 'Online' : 'Offline'}</span></div>
   <div class="caps">${['audio', 'cam', 'screen'].filter((k) => d.caps[k]).map((k) => `<span class="cap want" data-cap="${k}">${icon(capIcon[k], 'i12')}${capName[k]}</span>`).join('') || '<span class="hint">sends nothing — commands only</span>'}</div>
   <div class="meter" title="Input level"><i data-k="lvl"></i></div>
+  <div class="ds" data-k="noise" style="min-height:16px"></div>
   <div class="dacts"><button class="btn sm" data-a="qr">${icon('qr', 'i14')}QR &amp; token</button><button class="btn sm icon" data-a="cmd" title="Send a command" aria-label="Send a command">${icon('send', 'i14')}</button><button class="btn sm icon" data-a="edit" title="Edit" aria-label="Edit device">${icon('edit', 'i14')}</button></div>
 </div>`;
 
@@ -257,6 +259,8 @@ function patch(r) {
     el.querySelector('[data-k="seen"]').textContent = d.online ? (Object.values(d.streaming || {}).some(Boolean) ? 'sending' : 'online · waiting') : d.last_seen ? 'seen ' + UI.ago(d.last_seen) : 'never connected';
     const dot = el.querySelector('[data-k="dot"]'); dot.className = `chip sm ${d.online ? 'ok' : ''}`; dot.innerHTML = `<span class="dot"></span>${d.online ? 'Online' : 'Offline'}`;
     for (const c of el.querySelectorAll('[data-cap]')) c.classList.toggle('live', !!(r.live && d.streaming?.[c.dataset.cap]));
+    const nz = el.querySelector('[data-k="noise"]');
+    if (nz) nz.innerHTML = d.noise ? `<span style="color:${{ noisy: 'var(--bad)', fair: 'var(--warn)', clean: 'var(--ok)' }[d.noise.verdict]}">●</span> ${{ noisy: 'Noisy room or far mic', fair: 'Some background noise', clean: 'Clean sound' }[d.noise.verdict]} · speech ${d.noise.snr_db} dB over the noise` : '';
   }
   if (r.live && $('#clock')) $('#clock').textContent = clock(Date.now() - r.live.started_at);
 }
@@ -283,6 +287,7 @@ function bind(r) {
   $('#del').onclick = async () => { if (!(await UI.confirm(`Delete ${r.name}?`, { text: 'Its devices stop working (their QR codes die). Past sessions stay in Transcripts.', okText: 'Delete', danger: true }))) return; try { await api('rooms/' + r.id, { method: 'DELETE' }); UI.ok('Room deleted'); sel = null; room = null; history.replaceState(null, '', '#'); document.body.classList.remove('has-sel'); await loadRooms(); } catch (e) { UI.err(e); } };
   $('#addDev').onclick = () => deviceForm(r);
   UI.bindSeg($('#micSeg'), (b) => { api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ mic_mode: b.dataset.v }) }).then(() => UI.ok(b.dataset.v === 'all' ? 'Every mic is kept' : 'Only the loudest copy is kept')).catch(UI.err); });
+  UI.bindSeg($('#cleanSeg'), (b) => { api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ clean: b.dataset.v }) }).then(() => UI.ok({ off: 'Recordings keep the raw sound', noise: 'Background noise is removed from recordings', 'noise+echo': 'Noise and room echo are removed from recordings' }[b.dataset.v])).catch(UI.err); });
   $('#idle').onchange = () => api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ idle_stop_min: +$('#idle').value }) }).then(() => UI.ok('Saved')).catch(UI.err);
   if ($('#say')) $('#say').onsubmit = (e) => { e.preventDefault(); const t = $('#sayText').value.trim(); if (!t) return; UI.busy($('#say .btn'), async () => { try { const x = await api(`rooms/${r.id}/commands`, { method: 'POST', body: JSON.stringify({ type: 'speak', text: t, to: 'online' }) }); $('#sayText').value = ''; UI.ok(`Sent to ${x.sent.length} device${x.sent.length === 1 ? '' : 's'}`); } catch (er) { UI.err(er); } }); };
   for (const b of document.querySelectorAll('[data-recompose]')) b.onclick = (e) => { e.stopPropagation(); UI.busy(b, async () => { try { await api(`rooms/sessions/${b.dataset.recompose}/recompose`, { method: 'POST' }); UI.ok('Rebuilding the recording'); await refresh(); } catch (er) { UI.err(er); } }); };

@@ -13,6 +13,7 @@ POST /transcribe  16-bit mono WAV -> {"text", "lang", "engine", "pieces"}
                        OpenAI-compatible server with audio input (llama.cpp llama-server, GEMMA_URL).
                   Other pipelines: indic (IndicConformer only), gemma (Gemma only), whisper (Whisper only).
                   ?lang=gu|hi|en forces a language; ?pipeline= overrides STT_PIPELINE for one call.
+POST /denoise     16-bit mono WAV, ?mode= -> cleaned 16-bit WAV (same rate and length), for recordings
 POST /tts         {"text", "lang": "en"|"hi", "voice"?} -> 24 kHz WAV        Kokoro 82M (ONNX)
 GET  /            status: which models are loaded
 
@@ -27,6 +28,7 @@ import re
 import threading
 import time
 import unicodedata
+import urllib.parse
 import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -45,6 +47,13 @@ PIPELINE = os.environ.get("STT_PIPELINE", "hybrid")
 GEMMA_URL = os.environ.get("GEMMA_URL", "").rstrip("/")          # e.g. http://172.19.0.1:8095 (llama-server)
 GEMMA_DENSITY = float(os.environ.get("STT_GEMMA_DENSITY", "4"))  # chars/s below which IndicConformer's text is "too thin"
 MAX_PIECE = float(os.environ.get("STT_MAX_PIECE", "25"))
+# Clean-up for recordings (/denoise) and, optionally, before speech-to-text:
+#   none | df (DeepFilterNet 3: noise, hum, chatter) | nr (spectral gating) | wpe (dereverberation: room echo)
+#   | wpe+df. For speech-to-text keep none: on real meetings DeepFilterNet raised the error score from 43 to 53
+#   and WPE to 44 (bench/README.md); the recognisers do better on the raw sound.
+STT_DENOISE = os.environ.get("STT_DENOISE", "none")
+DF_BIN = os.environ.get("DEEP_FILTER", "deep-filter")
+DF_ATTEN = os.environ.get("DF_ATTEN_DB", "30")   # dB; full suppression adds artefacts that confuse the recognisers
 LANG_NAMES = {"gu": "Gujarati", "hi": "Hindi", "en": "English", "mr": "Marathi", "bn": "Bengali", "ta": "Tamil", "te": "Telugu",
               "kn": "Kannada", "ml": "Malayalam", "pa": "Punjabi", "or": "Odia", "ur": "Urdu"}
 KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
@@ -128,6 +137,55 @@ def embed(x):
     with torch.no_grad():
         e = m.encode_batch(torch.from_numpy(x).unsqueeze(0)).squeeze().numpy()
     return (e / (np.linalg.norm(e) + 1e-9)).tolist()
+
+
+def _wav_bytes(x, rate=RATE):
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes())
+    return b.getvalue()
+
+
+def deepfilter(x, atten=None):
+    """DeepFilterNet 3 (Rust CLI, model built in). Delay-compensated, so the output lines up with the input."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        src, out = os.path.join(d, "in.wav"), os.path.join(d, "out")
+        with open(src, "wb") as f:
+            f.write(_wav_bytes(x))
+        os.mkdir(out)
+        subprocess.run([DF_BIN, "-D", "-a", str(atten or DF_ATTEN), "-o", out, src], check=True, capture_output=True, timeout=600)
+        y = load_wav(open(os.path.join(out, "in.wav"), "rb").read())
+    n = len(x)
+    return np.pad(y, (0, max(0, n - len(y))))[:n]
+
+
+def dereverb(x):
+    """WPE (weighted prediction error) dereverberation: removes the room's echo tail, no model needed."""
+    from nara_wpe.wpe import wpe
+    from nara_wpe.utils import stft, istft
+    Y = stft(x[None, :], size=512, shift=128).transpose(2, 0, 1)
+    Z = wpe(Y, taps=10, delay=3, iterations=3, statistics_mode="full").transpose(1, 2, 0)
+    z = istft(Z, size=512, shift=128)[0]
+    return np.pad(z, (0, max(0, len(x) - len(z))))[:len(x)].astype(np.float32)
+
+
+def spectral_gate(x):
+    import noisereduce
+    return noisereduce.reduce_noise(y=x, sr=RATE, stationary=False, prop_decrease=0.8).astype(np.float32)
+
+
+def clean(x, mode=None):
+    mode = (mode or STT_DENOISE or "none").lower()
+    if mode in ("", "none", "off"):
+        return x
+    y = x
+    for step in re.split(r"[+ ]+", mode.strip()):
+        y = {"df": deepfilter, "nr": spectral_gate, "wpe": dereverb}[step](y)
+    peak = float(np.abs(y).max() or 1)
+    return (y / peak * 0.9 if peak > 1 else y).astype(np.float32)
 
 
 def pieces(x, maxs=MAX_PIECE):
@@ -229,10 +287,13 @@ def gemma_ok():
         return False
 
 
-def transcribe(x, force=None, pipeline=None):
+def transcribe(x, force=None, pipeline=None, denoise=None):
     pipeline = pipeline or PIPELINE
+    x = clean(x, denoise)
     parts, used, langs = [], [], []
-    for p in (pieces(x) if len(x) > 3 * RATE else [x]) or []:
+    ps = pieces(x) if len(x) > 3 * RATE else [x]
+    quiet = not ps  # VAD heard no speech: still try IndicConformer on the whole line, but never Gemma (it would invent text)
+    for p in ps or [x]:
         sec = len(p) / RATE
         if force:
             lang = force
@@ -247,7 +308,7 @@ def transcribe(x, force=None, pipeline=None):
         else:
             t, how = indic_text(p, lang)
             how = "indicconformer/" + how
-            if pipeline == "hybrid" and len(t.replace(" ", "")) < GEMMA_DENSITY * sec and gemma_ok():
+            if pipeline == "hybrid" and not quiet and len(t.replace(" ", "")) < GEMMA_DENSITY * sec and gemma_ok():
                 try:
                     g = gemma_text(p, lang)
                     if g:
@@ -289,14 +350,14 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._send(200, {"ok": True, "loaded": sorted(_models), "whisper": WHISPER_SIZE, "indic": IC_MODEL, "idle_sec": IDLE_SEC,
-                         "pipeline": PIPELINE, "gemma": GEMMA_URL or None, "gemma_up": gemma_ok()})
+                         "pipeline": PIPELINE, "denoise": STT_DENOISE, "gemma": GEMMA_URL or None, "gemma_up": gemma_ok()})
 
     def do_POST(self):
         try:
             n = int(self.headers.get("content-length", "0"))
             body = self.rfile.read(n)
             path, _, query = self.path.partition("?")
-            q = dict(p.split("=", 1) for p in query.split("&") if "=" in p)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
             with _lock:
                 if path == "/embed":
                     x = load_wav(body)
@@ -306,10 +367,12 @@ class H(BaseHTTPRequestHandler):
                 if path == "/transcribe":
                     x = load_wav(body)
                     t = time.time()
-                    r = transcribe(x, q.get("lang"), q.get("pipeline"))
+                    r = transcribe(x, q.get("lang"), q.get("pipeline"), q.get("denoise"))
                     r["seconds"] = round(len(x) / RATE, 2)
                     r["took"] = round(time.time() - t, 2)
                     return self._send(200, r)
+                if path == "/denoise":
+                    return self._send(200, _wav_bytes(clean(load_wav(body), q.get("mode") or "df")), "audio/wav")
                 if path == "/tts":
                     j = json.loads(body or b"{}")
                     return self._send(200, tts(j["text"], j.get("lang", "en"), j.get("voice")), "audio/wav")

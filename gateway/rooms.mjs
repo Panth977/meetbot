@@ -43,6 +43,10 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       PRIMARY KEY (call_id, device_id, kind, seg));
     CREATE TABLE IF NOT EXISTS commands (seq INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT, type TEXT, body TEXT, created_at INTEGER, acked_at INTEGER, result TEXT);`);
   for (const col of ['room_id TEXT', 'started_by TEXT']) { try { db.exec(`ALTER TABLE calls ADD COLUMN ${col}`); } catch {} }
+  try { db.exec("ALTER TABLE rooms ADD COLUMN clean TEXT DEFAULT 'noise'"); } catch {}
+  // recording clean-up per room: off | noise (DeepFilterNet) | noise+echo (WPE dereverberation, then DeepFilterNet)
+  const CLEAN = { off: 'none', noise: 'df', 'noise+echo': 'wpe+df' };
+  const EMBEDDER = process.env.EMBEDDER_URL || 'http://embedder:8090';
   const one = (s, ...a) => db.prepare(s).get(...a);
   const all = (s, ...a) => db.prepare(s).all(...a);
   const exec = (s, ...a) => db.prepare(s).run(...a);
@@ -74,10 +78,18 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   const online = (d) => (d.last_seen || 0) > Date.now() - ONLINE_MS || R(d.id).sockets.size > 0;
   const seen = (d) => exec('UPDATE devices SET last_seen = ? WHERE id = ?', Date.now(), d.id);
 
+  // How noisy a mic is: background (10th percentile of the last 30 s of levels) vs speech (90th), in dB.
+  // < 12 dB: speech barely above the room noise (fan, AC, traffic, a far phone hearing the room's echo).
+  function noiseOf(r) {
+    if (!r.hist || r.hist.length < 50) return null;
+    const v = [...r.hist].sort((a, b) => a - b), lo = Math.max(1, v[Math.floor(v.length * 0.1)]), hi = Math.max(1, v[Math.floor(v.length * 0.9)]);
+    const snr = Math.round(20 * Math.log10(hi / lo));
+    return { snr_db: snr, floor: Math.round(lo), verdict: snr < 12 ? 'noisy' : snr < 20 ? 'fair' : 'clean' };
+  }
   function publicDevice(d) {
     const r = R(d.id);
     let info = {}; try { info = JSON.parse(d.info || '{}'); } catch {}
-    return { id: d.id, room_id: d.room_id, name: d.name, caps: caps(d), online: online(d), last_seen: d.last_seen, level: r.level, streaming: r.streaming, info, created_at: d.created_at };
+    return { id: d.id, room_id: d.room_id, name: d.name, caps: caps(d), online: online(d), last_seen: d.last_seen, level: r.level, streaming: r.streaming, info, created_at: d.created_at, noise: noiseOf(r) };
   }
   function publicSession(c) {
     if (!c) return null;
@@ -88,7 +100,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   }
   function publicRoom(r, { sessions = 0 } = {}) {
     const devs = all('SELECT * FROM devices WHERE room_id = ? ORDER BY created_at', r.id).map(publicDevice);
-    const out = { id: r.id, name: r.name, mic_mode: r.mic_mode, idle_stop_min: r.idle_stop_min, created_at: r.created_at, devices: devs, live: publicSession(liveSession(r.id)) };
+    const out = { id: r.id, name: r.name, mic_mode: r.mic_mode, clean: r.clean || 'noise', idle_stop_min: r.idle_stop_min, created_at: r.created_at, devices: devs, live: publicSession(liveSession(r.id)) };
     if (sessions) out.sessions = all(`SELECT * FROM calls WHERE room_id = ? AND platform = 'room' ORDER BY created_at DESC LIMIT ?`, r.id, sessions).map(publicSession);
     else out.session_count = one(`SELECT COUNT(*) AS n FROM calls WHERE room_id = ? AND platform = 'room'`, r.id).n;
     return out;
@@ -106,8 +118,9 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     const r = needRoom(rid);
     const name = b.name?.trim() ? b.name.trim().slice(0, 80) : r.name;
     const mode = ['loudest', 'all'].includes(b.mic_mode) ? b.mic_mode : r.mic_mode;
+    const cl = Object.hasOwn(CLEAN, b.clean || '') ? b.clean : (r.clean || 'noise');
     const idle = Number.isFinite(+b.idle_stop_min) && b.idle_stop_min !== null && b.idle_stop_min !== undefined ? Math.max(0, Math.min(240, Math.round(+b.idle_stop_min))) : r.idle_stop_min;
-    exec('UPDATE rooms SET name = ?, mic_mode = ?, idle_stop_min = ? WHERE id = ?', name, mode, idle, rid);
+    exec('UPDATE rooms SET name = ?, mic_mode = ?, idle_stop_min = ?, clean = ? WHERE id = ?', name, mode, idle, cl, rid);
     notifyRoom(rid);
     return get(rid);
   }
@@ -338,6 +351,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
         const fr = pcm.subarray(i, Math.min(i + 3200, pcm.length));
         const v = rms(fr);
         r.level = Math.min(1, v / 6000);
+        (r.hist ||= []).push(v); if (r.hist.length > 300) r.hist.shift();   // last 30 s of 100 ms levels
         feedSeg(c, d, s, fr, v, t + (i / 2 / RATE) * 1000);
       }
       if ((!people(c.id)[d.id]?.joined_at || people(c.id)[d.id]?.left_at) && q.get.get(c.id)?.state === 'joined_recording') joined(c, d);
@@ -522,6 +536,18 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       p.on('error', () => res(null));
     });
   }
+  // raw PCM → WAV → embedder /denoise (5-minute blocks keep memory flat) → one cleaned WAV next to it
+  async function cleanMic(pcmFile, mode) {
+    const pcm = fs.readFileSync(pcmFile), block = RATE * 2 * 300, parts = [];
+    for (let i = 0; i < pcm.length; i += block) {
+      const r = await fetch(`${EMBEDDER}/denoise?mode=${encodeURIComponent(mode)}`, { method: 'POST', body: wavOf(pcm.subarray(i, i + block)), signal: AbortSignal.timeout(600_000) });
+      if (!r.ok) throw new Error(`denoise ${r.status}: ${(await r.text()).slice(0, 200)}`);
+      parts.push(Buffer.from(await r.arrayBuffer()).subarray(44));
+    }
+    const out = pcmFile.replace(/\.pcm$/, '.clean.wav');
+    fs.writeFileSync(out, wavOf(Buffer.concat(parts)));
+    return out;
+  }
   async function compose(cid) {
     const c = q.get.get(cid); if (!c) return;
     composing.add(cid);
@@ -530,7 +556,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     const tr = all('SELECT * FROM tracks WHERE call_id = ? AND bytes > 0 ORDER BY start_ms', cid).filter((t) => fs.existsSync(path.join(dir, t.file)));
     const vids = tr.filter((t) => ['cam', 'screen', 'av'].includes(t.kind));
     const mics = tr.filter((t) => t.kind === 'mic');
-    const room = one('SELECT mic_mode FROM rooms WHERE id = ?', c.room_id);
+    const room = one('SELECT mic_mode, clean FROM rooms WHERE id = ?', c.room_id);
     // audio: in "loudest" mode the mic that won most lines; otherwise every mic
     let useMics = mics;
     if ((room?.mic_mode || 'loudest') === 'loudest' && mics.length) {
@@ -571,8 +597,13 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     let hasAudio = false;
     if (useMics.length) {
       const aargs = ['-loglevel', 'error', '-y'], af = [], aIn = [];
+      // clean-up (noise / room echo) through the speech service; on any failure the raw mic is used
+      const mode = CLEAN[room?.clean || 'noise'] || 'none';
+      const cleaned = [];
+      for (const m of useMics) cleaned.push(mode === 'none' ? null : await cleanMic(path.join(dir, m.file), mode).catch((e) => { log(`clean ${m.file}: ${e.message}`); return null; }));
       useMics.forEach((m, i) => {
-        aargs.push('-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', path.join(dir, m.file));
+        if (cleaned[i]) aargs.push('-i', cleaned[i]);
+        else aargs.push('-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', path.join(dir, m.file));
         const off = Math.max(0, m.start_ms - t0);
         af.push(`[${i}:a]adelay=${off}|${off}[a${i}]`); aIn.push(`[a${i}]`);
       });
@@ -583,6 +614,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     }
     await ff(['-loglevel', 'error', '-y', '-i', tmpV, ...(hasAudio ? ['-i', tmpA, '-map', '0:v', '-map', '1:a'] : []), '-c', 'copy', '-movflags', '+faststart', out + '.tmp.mp4']);
     for (const f of [tmpV, tmpA]) fs.rmSync(f, { force: true });
+    for (const f of fs.readdirSync(path.join(dir, 'media')).filter((x) => x.endsWith('.clean.wav'))) fs.rmSync(path.join(dir, 'media', f), { force: true });
     fs.renameSync(out + '.tmp.mp4', out);
     const size = fs.statSync(out).size;
     append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size, tracks: tr.length });

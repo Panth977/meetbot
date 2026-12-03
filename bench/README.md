@@ -39,6 +39,20 @@ nothing on a large share of real recordings, especially English-heavy or far spe
 nothing and handles code-mixed speech much better, but invents words more often on short or unclear lines.
 The hybrid keeps IndicConformer where it is confident and lets Gemma fill the rest.
 
+## Clean-up before speech-to-text? No.
+
+Same 160 real-meeting lines, run through the live hybrid pipeline on the server with each clean-up first:
+
+| Before speech-to-text | Real meetings (skeleton CER) | Empty lines |
+| --- | ---: | ---: |
+| nothing (raw sound) | **42.0** | 1 |
+| WPE dereverberation (room echo) | 44.2 | 6 |
+| DeepFilterNet 3 (noise) | 53.3 | 19 |
+
+Both models were trained on noisy speech and hear better on the raw signal; DeepFilterNet removes quiet and far
+speech along with the noise. So transcripts use the raw sound (`STT_DENOISE=none`) and the clean-up is applied only
+to the recording people listen to (Rooms › Clean-up: Off · Noise · Noise + echo).
+
 ## Running it
 
 ```sh
