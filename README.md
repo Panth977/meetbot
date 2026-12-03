@@ -43,7 +43,9 @@ private network:
 | --- | --- |
 | `gateway/` | bot service: join / subscribe / emit / msg API, websocket streams, calendar sync and auto-join, rooms and their devices (`rooms.mjs`, `public/device/`), the call archive, MCP at `/meeting/mcp`, the calendar and live-calls pages |
 | `transcriber/` | watches the archive, transcribes each utterance, assigns speakers, meeting data (timeline, captions, labels, notes), optional Google Drive archive, MCP at `/meeting/t/mcp` |
-| `embedder/` | the local speech service (Python, CPU) |
+| `embedder/` | the local speech service (Python, CPU): voiceprints, the hybrid speech-to-text, text-to-speech |
+| `speech-gpu/` | `setup.sh`: Gemma 4 on an NVIDIA GPU through llama.cpp, as a systemd user service (optional) |
+| `bench/` | the speech-to-text benchmark behind the hybrid, to rerun on your own audio |
 | `shared/` | login + bearer auth + a minimal MCP server (`kit.mjs`), Google service-account client (`google.mjs`), the design system (`ui.css`, `ui.js`); `prepare.sh` copies them into both services |
 | `patches/attendee.sh` | the patches MeetBot needs in Attendee (re-run after every Attendee update) |
 | `prepare.sh` | copies `shared/` into the services before a build |
@@ -188,12 +190,24 @@ MCP (`/meeting/mcp`): `list_rooms`, `get_room`, `start_room_session`, `stop_room
 
 ## Transcripts and speakers
 
-Every utterance is transcribed locally: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`small`,
-int8) detects the language and transcribes English; other languages go to AI4Bharat
-[IndicConformer](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual) (22 Indian languages;
-`STT_INDIC_DEFAULT` picks the language when Whisper is unsure, e.g. `gu` because Whisper confuses Gujarati with
-Hindi). About 2–4 s per line on a CPU. By default it waits until no call is live (`STT_DURING_CALLS=true` to
-change). `STT_ENGINE=sarvam` uses the paid Sarvam API instead.
+Every utterance is transcribed locally by a **hybrid** of open models, chosen by benchmark on real Gujarati +
+English meetings ([`bench/README.md`](bench/README.md)):
+
+1. [Silero VAD](https://github.com/snakers4/silero-vad) cuts the audio at pauses into pieces of at most 25 s.
+2. [SpeechBrain VoxLingua107](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) tells English from
+   Indian languages.
+3. English → [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `small`. Indian languages → AI4Bharat
+   [IndicConformer](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual) (22 languages; RNNT, CTC
+   when RNNT returns nothing; `STT_INDIC_DEFAULT`, e.g. `gu`).
+4. When IndicConformer's text is too thin for the length of the piece (English-heavy, code-mixed or far
+   speech), [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) transcribes it instead. Gemma runs in
+   llama.cpp's `llama-server` on an NVIDIA GPU (`sh speech-gpu/setup.sh`, a 4 GB card is enough), or any
+   OpenAI-compatible server with audio input; set `GEMMA_URL`. Without it, steps 1–3 still run on the CPU.
+
+On the benchmark's real meetings this cut the error score from 64 to 40 and empty lines from 44 % to 0, with the
+same accuracy on clean Gujarati. `STT_PIPELINE=indic|gemma|whisper` picks a single engine instead. By default the
+CPU models wait until no meeting bot is in a call (`STT_DURING_CALLS=true` to change); `STT_ENGINE=sarvam` uses
+the paid Sarvam API instead.
 
 Each line's voice is embedded (SpeechBrain ECAPA) and assigned to a **speaker**, a person known across meetings:
 platform name match (checked against the voice), else a voice match ≥ `VOICE_MATCH` (0.72), else a new speaker.
@@ -223,6 +237,9 @@ Speech for `speak` comes from [Kokoro](https://github.com/thewh1teagle/kokoro-on
 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) + Whisper weights | MIT | speech-to-text (English, language detection) |
 | [IndicConformer 600M](https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual) (AI4Bharat) | MIT | speech-to-text (Indian languages); `IC_MODEL` points at a public copy of the gated repo by default |
 | [SpeechBrain](https://github.com/speechbrain/speechbrain) + `spkrec-ecapa-voxceleb` | Apache-2.0 | speaker embeddings |
+| [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it) via [llama.cpp](https://github.com/ggml-org/llama.cpp) | Apache-2.0 / MIT | speech-to-text for code-mixed and English-heavy speech (optional, GPU) |
+| [Silero VAD](https://github.com/snakers4/silero-vad) | MIT | cutting speech at pauses |
+| [SpeechBrain VoxLingua107 ECAPA](https://huggingface.co/speechbrain/lang-id-voxlingua107-ecapa) | Apache-2.0 | language identification |
 | [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) via [kokoro-onnx](https://github.com/thewh1teagle/kokoro-onnx) | Apache-2.0 / MIT | text-to-speech |
 | [SeaweedFS](https://github.com/seaweedfs/seaweedfs) | Apache-2.0 | S3 storage for recordings |
 | PostgreSQL, Redis (official images) | their own licences | Attendee's database and queue |

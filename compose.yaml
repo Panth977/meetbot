@@ -157,6 +157,10 @@ services:
       IDLE_SEC: "600"
       WHISPER_MODEL: small
       STT_INDIC_DEFAULT: gu
+      # hybrid = VAD pieces -> English: Whisper, Indian: IndicConformer, Gemma 4 when that comes out thin.
+      # Gemma runs outside this container (speech-gpu/setup.sh: llama.cpp on an NVIDIA GPU); empty = no Gemma.
+      STT_PIPELINE: ${STT_PIPELINE:-hybrid}
+      GEMMA_URL: ${GEMMA_URL:-}
     mem_limit: 5g
     networks: [meetbot]
     restart: unless-stopped

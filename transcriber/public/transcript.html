@@ -186,7 +186,7 @@ async function openMeeting(id, keepScroll) {
     <div class="hd"><div class="grow" style="min-width:280px">
       <input id="title" class="titlein" value="${esc(m.title || '')}" placeholder="${esc((plat[m.platform] || m.platform) + ' meeting · ' + when(m.started_at))}" aria-label="Meeting title">
       <div class="meta"><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.url.replace(/^https?:\/\//, ''))}</a><span class="sep"></span><span>${when(m.started_at)}</span><span class="sep"></span><span>${m.lines.length} lines</span>${m.state ? `<span class="chip sm ${m.state === 'ended' ? '' : m.state === 'fatal_error' ? 'bad' : 'ok live'}"><span class="dot"></span>${esc(String(m.state).replace(/_/g, ' '))}</span>` : ''}</div></div>
-      <div class="acts"><a class="btn primary" href="meeting.html#m=${m.id}">${icon('play')}Open meeting view</a><a class="btn" href="../calls.html#c=${m.id}">${icon('live')}Call</a>
+      <div class="acts"><a class="btn primary" href="meeting.html#m=${m.id}">${icon('play')}Open meeting view</a><a class="btn" href="../calls.html#c=${m.id}">${icon('live')}Call</a><button class="btn" id="rerun" title="Run the speech model over every line again (edited lines keep their text)">${icon('refresh')}Re-transcribe</button>
         <span class="exp" aria-label="Export">${['md|Markdown', 'txt|Text', 'json|JSON'].map((x) => { const [f, l] = x.split('|'); return `<a href="api/meetings/${m.id}/export?format=${f}" target="_blank" title="Export ${l}">${f === 'md' ? icon('download', 'i14') : ''}${l}</a>`; }).join('')}</span></div>
     </div>
     <div class="stack" id="stack">
@@ -205,6 +205,10 @@ async function openMeeting(id, keepScroll) {
       <span class="la"><span class="st"></span>${l.status === 'failed' ? `<button class="btn sm keep" data-a="retry">${icon('refresh', 'i14')}Retry</button>` : ''}<button class="btn icon sm ghost" data-a="hist" title="History" aria-label="Edit history">${icon('history', 'i14')}</button></span></div>`).join('') || `<div class="empty"><div class="em-ic">${icon('wave')}</div><h4>No speech yet</h4><p>Lines appear here as people talk and the transcriber catches up.</p></div>`}</div></section>
     </div>`;
   if (keepScroll) $('#main').scrollTop = sc; else { UI.stagger($('#stack')); UI.stagger($('#lines'), 20); }
+  $('#rerun').onclick = async () => {
+    if (!(await UI.confirm('Transcribe this meeting again?', { text: "Every line goes through the speech model again; lines you edited keep their text. The old text stays in each line's history.", okText: 'Re-transcribe' }))) return;
+    try { const r = await api(`meetings/${m.id}/retranscribe`, { method: 'POST' }); UI.ok(`${r.requeued} lines queued`); openMeeting(m.id, true); } catch (e) { UI.err(e); }
+  };
   $('#title').onchange = (e) => api('meetings/' + id, { method: 'PATCH', body: JSON.stringify({ title: e.target.value }) }).then(() => { UI.ok('Title saved'); loadList(); }).catch(UI.err);
   $('#title').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
   for (const s of document.querySelectorAll('.pp select')) s.onchange = async () => {

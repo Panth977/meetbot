@@ -1,10 +1,18 @@
 """MeetBot speech service (private network only). Free, local, CPU.
 
 POST /embed       16-bit mono WAV -> {"embedding": [192 floats]}        speaker voiceprint (SpeechBrain ECAPA)
-POST /transcribe  16-bit mono WAV -> {"text", "lang", "engine", "lang_prob"}
-                  faster-whisper (small, int8) detects the language. English stays with Whisper; Indian
-                  languages go to AI4Bharat IndicConformer 600M (RNNT), which beat Whisper by far on Gujarati
-                  (ORCH-75: 17.5 % vs 52 % WER). ?lang=gu|hi|en forces a language.
+POST /transcribe  16-bit mono WAV -> {"text", "lang", "engine", "pieces"}
+                  STT_PIPELINE=hybrid (default), the winner of the ORCH-82 benchmark (bench/README.md):
+                    1. Silero VAD cuts the audio at pauses into pieces of at most 25 s;
+                    2. SpeechBrain VoxLingua107 tells English from Indian languages (Whisper-small's guess
+                       turned Gujarati into made-up English);
+                    3. English -> faster-whisper; Indian -> AI4Bharat IndicConformer 600M (RNNT, CTC when RNNT
+                       returns nothing - its RNNT decoder goes blank on many real recordings);
+                    4. when IndicConformer gives little or no text for the length of the piece (English-heavy,
+                       code-mixed or far speech), Gemma 4 E2B transcribes the piece instead, through any
+                       OpenAI-compatible server with audio input (llama.cpp llama-server, GEMMA_URL).
+                  Other pipelines: indic (IndicConformer only), gemma (Gemma only), whisper (Whisper only).
+                  ?lang=gu|hi|en forces a language; ?pipeline= overrides STT_PIPELINE for one call.
 POST /tts         {"text", "lang": "en"|"hi", "voice"?} -> 24 kHz WAV        Kokoro 82M (ONNX)
 GET  /            status: which models are loaded
 
@@ -18,6 +26,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import urllib.request
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +41,12 @@ WHISPER_SIZE = os.environ.get("WHISPER_MODEL", "small")
 IC_MODEL = os.environ.get("IC_MODEL", "sunilmahendrakar/indic-conformer-600m-multilingual")  # public copy of ai4bharat's gated repo
 INDIC_DEFAULT = os.environ.get("STT_INDIC_DEFAULT", "gu")
 INDIC = {"gu", "hi", "mr", "bn", "ta", "te", "kn", "ml", "pa", "or", "as", "ur", "ne", "sa", "sd"}
+PIPELINE = os.environ.get("STT_PIPELINE", "hybrid")
+GEMMA_URL = os.environ.get("GEMMA_URL", "").rstrip("/")          # e.g. http://172.19.0.1:8095 (llama-server)
+GEMMA_DENSITY = float(os.environ.get("STT_GEMMA_DENSITY", "4"))  # chars/s below which IndicConformer's text is "too thin"
+MAX_PIECE = float(os.environ.get("STT_MAX_PIECE", "25"))
+LANG_NAMES = {"gu": "Gujarati", "hi": "Hindi", "en": "English", "mr": "Marathi", "bn": "Bengali", "ta": "Tamil", "te": "Telugu",
+              "kn": "Kannada", "ml": "Malayalam", "pa": "Punjabi", "or": "Odia", "ur": "Urdu"}
 KOKORO_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 
 _lock = threading.Lock()
@@ -73,6 +88,16 @@ def indic():
     return AutoModel.from_pretrained(IC_MODEL, trust_remote_code=True)
 
 
+def vad():
+    from silero_vad import load_silero_vad
+    return load_silero_vad()
+
+
+def voxlingua():
+    from speechbrain.inference.classifiers import EncoderClassifier
+    return EncoderClassifier.from_hparams(source="speechbrain/lang-id-voxlingua107-ecapa", savedir="/models/voxlingua", run_opts={"device": "cpu"})
+
+
 def kokoro():
     from kokoro_onnx import Kokoro
     d = "/models/kokoro"
@@ -105,29 +130,136 @@ def embed(x):
     return (e / (np.linalg.norm(e) + 1e-9)).tolist()
 
 
-def transcribe(x, force=None):
-    w = _get("whisper", whisper)
-    lang, prob = force, 1.0
-    if not force:
-        _, info = w.transcribe(x, beam_size=1, language=None, without_timestamps=True, vad_filter=False, condition_on_previous_text=False, max_new_tokens=1)
-        lang, prob = info.language, float(info.language_probability)
-    if lang == "en" and (force or prob >= 0.5):
-        segs, _ = w.transcribe(x, beam_size=3, language="en", without_timestamps=True, vad_filter=False, condition_on_previous_text=False)
-        return {"text": " ".join(s.text.strip() for s in segs).strip(), "lang": "en", "lang_prob": round(prob, 2), "engine": f"whisper-{WHISPER_SIZE}"}
-    # Whisper can't tell Gujarati from Hindi/Urdu/Nepali, so non-English speech goes to the default Indian
-    # language (STT_INDIC_DEFAULT, gu). STT_TRUST_LID=1 uses Whisper's guess instead.
-    ic_lang = lang if os.environ.get("STT_TRUST_LID") == "1" and lang in INDIC and lang != "ur" else INDIC_DEFAULT
-    if force:
-        ic_lang = force
+def pieces(x, maxs=MAX_PIECE):
+    """Speech regions (Silero VAD), merged into pieces of at most maxs seconds, cut at pauses."""
+    from silero_vad import get_speech_timestamps
+    ts = get_speech_timestamps(torch.from_numpy(x), _get("vad", vad), sampling_rate=RATE, min_silence_duration_ms=250, speech_pad_ms=120)
+    out, cur = [], None
+    for t in ts:
+        s, e = t["start"], t["end"]
+        if cur and e - cur[0] <= maxs * RATE:
+            cur[1] = e
+            continue
+        if cur:
+            out.append(cur)
+        cur = [s, e]
+        while cur[1] - cur[0] > maxs * RATE:  # no pause long enough: hard cut
+            out.append([cur[0], cur[0] + int(maxs * RATE)])
+            cur[0] += int(maxs * RATE)
+    if cur:
+        out.append(cur)
+    return [x[a:b] for a, b in out if b - a >= RATE // 4]
+
+
+def is_english(x):
+    """VoxLingua107: English vs every Indian language together. Returns (english?, p_en)."""
+    m = _get("voxlingua", voxlingua)
+    with torch.no_grad():
+        p = m.classify_batch(torch.from_numpy(x).unsqueeze(0))[0].exp().squeeze()
+    labs = m.hparams.label_encoder
+    en = ind = 0.0
+    for i in range(len(p)):
+        code = labs.decode_ndim(i).split(":")[0]
+        if code == "en":
+            en = float(p[i])
+        elif code in INDIC or code in ("pa", "sd", "as", "or", "ne", "sa"):
+            ind += float(p[i])
+    return en > 0.5 and en > ind, round(en, 2)
+
+
+def whisper_text(x, lang="en"):
+    segs, _ = _get("whisper", whisper).transcribe(x, beam_size=3, language=lang, without_timestamps=True, vad_filter=False, condition_on_previous_text=False)
+    return " ".join(s.text.strip() for s in segs).strip()
+
+
+def indic_text(x, lang):
     m = _get("indic", indic)
-    out = []
     with torch.inference_mode():
-        for i in range(0, len(x), 30 * RATE):
-            piece = x[i:i + 30 * RATE]
-            if len(piece) >= RATE // 4:
-                out.append(m(torch.from_numpy(np.ascontiguousarray(piece)).unsqueeze(0), ic_lang, "rnnt"))
-    text = re.sub(r"\s+", " ", " ".join(t for t in out if t)).strip()
-    return {"text": text, "lang": ic_lang, "lang_prob": round(prob, 2), "detected": lang, "engine": "indicconformer-600m/rnnt"}
+        t = torch.from_numpy(np.ascontiguousarray(x)).unsqueeze(0)
+        txt, how = m(t, lang, "rnnt"), "rnnt"
+        if not (txt or "").strip():
+            txt, how = m(t, lang, "ctc"), "ctc"
+    return re.sub(r"\s+", " ", txt or "").strip(), how
+
+
+def _collapse(t):
+    # a phrase of 1-6 words repeated 3+ times in a row (a decoding loop) -> once
+    for n in range(6, 0, -1):
+        t = re.sub(r"((?:\S+\s+){%d})(?:\1){2,}" % n, r"\1", t + " ").strip()
+    return t
+
+
+def gemma_text(x, lang):
+    if not GEMMA_URL:
+        raise RuntimeError("GEMMA_URL is not set")
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes())
+    name = LANG_NAMES.get(lang, "Gujarati")
+    # Short prompt: the longer one from Google's card (with "write 1.7 and not one point seven") scored worse and
+    # leaked "1.7" into unclear lines.
+    prompt = f"Transcribe the following speech segment in {name} into {name} text.\n\nOnly output the transcription, with no newlines."
+    body = {"messages": [{"role": "user", "content": [{"type": "input_audio", "input_audio": {"data": __import__("base64").b64encode(b.getvalue()).decode(), "format": "wav"}},
+                                                      {"type": "text", "text": prompt}]}],
+            "temperature": 0, "max_tokens": int(10 * len(x) / RATE + 24), "repeat_penalty": 1.1, "repeat_last_n": 64}
+    req = urllib.request.Request(GEMMA_URL + "/v1/chat/completions", json.dumps(body).encode(), {"content-type": "application/json"})
+    r = json.load(urllib.request.urlopen(req, timeout=120))
+    t = _collapse(r["choices"][0]["message"]["content"].strip().replace("\n", " "))
+    if ECHO.search(t):  # on unclear audio it sometimes repeats the instruction instead of transcribing
+        return ""
+    # keep the target script, Latin (English words), digits and punctuation; drop stray Thai, Devanagari, …
+    keep = SCRIPT.get(lang)
+    if keep:
+        t = "".join(c for c in t if c.isascii() or keep[0] <= c <= keep[1] or unicodedata.category(c)[0] not in "LM")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+ECHO = re.compile(r"transcri|speech segment|into \w+ text|ટ્રાન્સક્રા|ટ્રાન્સક્રિ", re.I)
+SCRIPT = {"gu": ("\u0a80", "\u0aff"), "hi": ("\u0900", "\u097f"), "mr": ("\u0900", "\u097f"), "bn": ("\u0980", "\u09ff"), "pa": ("\u0a00", "\u0a7f"),
+          "ta": ("\u0b80", "\u0bff"), "te": ("\u0c00", "\u0c7f"), "kn": ("\u0c80", "\u0cff"), "ml": ("\u0d00", "\u0d7f"), "or": ("\u0b00", "\u0b7f")}
+
+
+def gemma_ok():
+    if not GEMMA_URL:
+        return False
+    try:
+        return urllib.request.urlopen(GEMMA_URL + "/health", timeout=3).status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def transcribe(x, force=None, pipeline=None):
+    pipeline = pipeline or PIPELINE
+    parts, used, langs = [], [], []
+    for p in (pieces(x) if len(x) > 3 * RATE else [x]) or []:
+        sec = len(p) / RATE
+        if force:
+            lang = force
+        elif pipeline in ("hybrid", "indic"):
+            lang = "en" if is_english(p)[0] else INDIC_DEFAULT
+        else:
+            lang = INDIC_DEFAULT
+        if pipeline == "whisper" or (lang == "en" and pipeline in ("hybrid", "indic")):
+            t, how = whisper_text(p, lang if lang in ("en", "hi", "gu") else None), f"whisper-{WHISPER_SIZE}"
+        elif pipeline == "gemma":
+            t, how = gemma_text(p, lang), "gemma"
+        else:
+            t, how = indic_text(p, lang)
+            how = "indicconformer/" + how
+            if pipeline == "hybrid" and len(t.replace(" ", "")) < GEMMA_DENSITY * sec and gemma_ok():
+                try:
+                    g = gemma_text(p, lang)
+                    if g:
+                        t, how = g, "gemma"
+                except Exception as e:  # noqa: BLE001
+                    print("gemma failed:", e, flush=True)
+        if t:
+            parts.append(t)
+        used.append(how)
+        langs.append(lang)
+    lang = max(set(langs), key=langs.count) if langs else (force or INDIC_DEFAULT)
+    return {"text": " ".join(parts).strip(), "lang": lang, "engine": "+".join(dict.fromkeys(used)) or "none", "pieces": len(used), "pipeline": pipeline}
 
 
 VOICES = {"en": ("af_heart", "en-us"), "hi": ("hf_alpha", "hi")}
@@ -156,7 +288,8 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b)
 
     def do_GET(self):
-        self._send(200, {"ok": True, "loaded": sorted(_models), "whisper": WHISPER_SIZE, "indic": IC_MODEL, "idle_sec": IDLE_SEC})
+        self._send(200, {"ok": True, "loaded": sorted(_models), "whisper": WHISPER_SIZE, "indic": IC_MODEL, "idle_sec": IDLE_SEC,
+                         "pipeline": PIPELINE, "gemma": GEMMA_URL or None, "gemma_up": gemma_ok()})
 
     def do_POST(self):
         try:
@@ -173,7 +306,7 @@ class H(BaseHTTPRequestHandler):
                 if path == "/transcribe":
                     x = load_wav(body)
                     t = time.time()
-                    r = transcribe(x, q.get("lang"))
+                    r = transcribe(x, q.get("lang"), q.get("pipeline"))
                     r["seconds"] = round(len(x) / RATE, 2)
                     r["took"] = round(time.time() - t, 2)
                     return self._send(200, r)

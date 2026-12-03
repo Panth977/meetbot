@@ -130,7 +130,7 @@ async function stt(wav) {
     const r = await fetch(EMBEDDER + '/transcribe', { method: 'POST', body: wav, headers: { 'content-type': 'audio/wav' } });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(`local stt ${r.status}: ${d.error || ''}`);
-    return { text: (d.text || '').trim(), lang: d.lang || null };
+    return { text: (d.text || '').trim(), lang: d.lang || null, engine: d.engine || null };
   }
   if (!SARVAM) throw new Error('SARVAM_API_KEY not set');
   const wait = lastStt + 1100 - Date.now(); if (wait > 0) await new Promise((r) => setTimeout(r, wait)); // ≤ 60/min
@@ -144,7 +144,7 @@ async function stt(wav) {
   const t = await r.text();
   if (!r.ok) throw new Error(`Sarvam ${r.status}: ${t.slice(0, 200)}`);
   const d = JSON.parse(t);
-  return { text: (d.transcript || '').trim(), lang: d.language_code || null };
+  return { text: (d.transcript || '').trim(), lang: d.language_code || null, engine: 'sarvam' };
 }
 
 async function embed(wav) {
@@ -224,10 +224,20 @@ async function processLine(line) {
   const emb = await embed(wav).catch(() => null);
   const who = assignSpeaker(line, emb);
   const speakerId = who.id;
-  const { text, lang } = await stt(wav);
+  const { text, lang, engine } = await stt(wav);
+  // a re-run (better speech model) keeps what the line said before in its history
+  if (line.text && line.text !== text) exec('INSERT INTO history (line_id, at, field, old, new, by) VALUES (?,?,?,?,?,?)', line.id, Date.now(), 'text', line.text, text, `transcriber${engine ? ` (${engine})` : ''}`);
   exec('UPDATE lines SET text = ?, lang = ?, status = ?, speaker_id = ?, embedding = ?, voice = ?, error = NULL, updated_at = ? WHERE id = ?',
     text, lang, text ? 'done' : 'empty', speakerId, emb ? toBlob(emb) : null, who.how + (who.score != null ? ` ${who.score.toFixed(2)}` : ''), Date.now(), line.id);
   if (emb) addToCentroid(speakerId, emb);
+}
+
+// Transcribe a whole meeting again (after a better speech model is set up). Lines someone edited keep their text.
+function retranscribe(id) {
+  if (!one('SELECT 1 FROM meetings WHERE id = ?', id)) throw Object.assign(new Error(`no meeting ${id}`), { code: 404 });
+  const n = exec("UPDATE lines SET status = 'pending', tries = 0, error = NULL WHERE meeting_id = ? AND COALESCE(edited, 0) = 0", id).changes;
+  work().catch(() => {});
+  return { requeued: n };
 }
 
 let busy = false;
@@ -434,6 +444,7 @@ http.createServer(async (req, res) => {
     if ((m = p.match(/^\/api\/meetings\/(call_[a-f0-9]+)\/participants\/([^/]+)$/)) && req.method === 'POST')
       return json(res, 200, setParticipant(m[1], decodeURIComponent(m[2]), await readJson(req)));
     if ((m = p.match(/^\/api\/lines\/(\d+)$/)) && req.method === 'PATCH') return json(res, 200, editLine(+m[1], await readJson(req)));
+    if ((m = p.match(/^\/api\/meetings\/(call_[a-f0-9]+)\/retranscribe$/)) && req.method === 'POST') return json(res, 200, retranscribe(m[1]));
     if (p === '/api/lines/retry_failed' && req.method === 'POST') { const n = exec("UPDATE lines SET status = 'pending', tries = 0, error = NULL WHERE status = 'failed'").changes; work(); return json(res, 200, { requeued: n }); }
     if ((m = p.match(/^\/api\/lines\/(\d+)\/retry$/)) && req.method === 'POST') { exec("UPDATE lines SET status = 'pending', tries = 0 WHERE id = ?", +m[1]); work(); return json(res, 200, { ok: true }); }
     if ((m = p.match(/^\/api\/lines\/(\d+)\/history$/))) return json(res, 200, all('SELECT * FROM history WHERE line_id = ? ORDER BY at DESC', +m[1]));
