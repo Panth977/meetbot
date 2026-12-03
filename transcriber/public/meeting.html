@@ -8,7 +8,7 @@
 <title>Meeting</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap">
-<link rel="stylesheet" href="ui.css?v=1796240105">
+<link rel="stylesheet" href="ui.css?v=1796290000">
 <style>
   body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   main { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 20px 20px; gap: 14px; }
@@ -184,7 +184,7 @@
     </div></aside>
   </div>
 </main>
-<script src="ui.js?v=1796240105"></script>
+<script src="ui.js?v=1796290000"></script>
 <script>
 const { icon, esc } = UI;
 const $ = (s) => document.querySelector(s);
@@ -209,7 +209,7 @@ async function boot() {
   if (!id) { $('main').innerHTML = `<div class="empty" style="min-height:70vh"><div class="em-ic">${icon('video', 'i20')}</div><h4>No meeting selected</h4><p>Open one from the transcripts list.</p><a class="btn primary" href="./">${icon('back')}Back to transcripts</a></div>`; return; }
   try { [M, media, tline, labels] = await Promise.all([api('meetings/' + id), api(`meetings/${id}/media`), api(`meetings/${id}/timeline`), api(`meetings/${id}/labels`)]); }
   catch (e) { $('main').innerHTML = `<div class="empty" style="min-height:70vh"><div class="em-ic">${icon('alert', 'i20')}</div><h4>Couldn't open this meeting</h4><p>${esc(e.message)}</p><a class="btn" href="./">${icon('back')}Back</a></div>`; return; }
-  const ttl = media.title || M.title || `${({ google_meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom' })[M.platform] || M.platform} meeting`;
+  const ttl = media.title || M.title || `${({ google_meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom', room: 'Room' })[M.platform] || M.platform} meeting`;
   $('#title').textContent = ttl; document.title = ttl + ' · Meeting';
   $('#back').href = `./#m=${id}`;
   const nsp = new Set(M.lines.map((l) => l.speaker_id)).size;

@@ -237,7 +237,7 @@ async function work() {
     scan();
     // Local models need ~3 GB; on a small server, wait until no call is live so the bots keep their RAM.
     if (STT_ENGINE === 'local' && process.env.STT_DURING_CALLS !== 'true') {
-      const live = one(`SELECT COUNT(*) AS n FROM meetings WHERE state NOT IN ('ended','fatal_error','data_deleted') AND updated_at > ?`, Date.now() - 3 * 3600_000).n;
+      const live = one(`SELECT COUNT(*) AS n FROM meetings WHERE state NOT IN ('ended','fatal_error','data_deleted') AND COALESCE(platform, '') != 'room' AND updated_at > ?`, Date.now() - 3 * 3600_000).n;
       if (live) return;
     }
     for (;;) {

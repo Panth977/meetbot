@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06070a">
+<meta name="referrer" content="no-referrer">
+<title>Room device</title>
+<!--
+  MeetBot · example room device.
+  A phone, tablet or laptop browser becomes a device of a room: it sends its microphone (raw PCM over a websocket),
+  camera and screen (MediaRecorder chunks) while the room's session runs, and carries out commands (speak, message,
+  show). It is also the reference for your own devices: everything it does is the plain device API (README › Rooms).
+  Settings come from the link fragment (#server=…&token=…), so the token never reaches a server log.
+-->
+<style>
+  :root { color-scheme: dark; --bg: #06070a; --s1: rgba(255,255,255,.04); --s2: rgba(255,255,255,.07); --line: rgba(255,255,255,.09); --line2: rgba(255,255,255,.16);
+    --fg: #ededf1; --fg2: #a3a5b2; --fg3: #6c6e7c; --acc: #8d9bff; --ok: #5ee0a0; --bad: #ff7a7a; --warn: #f5b84a; --ease: cubic-bezier(.32,.72,0,1); --spring: cubic-bezier(.34,1.42,.64,1); }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; font: 15px/1.5 ui-sans-serif, -apple-system, 'SF Pro Text', system-ui, sans-serif; color: var(--fg); background:
+    radial-gradient(900px 500px at 20% -10%, rgba(124,140,255,.16), transparent 60%), radial-gradient(700px 500px at 100% 0%, rgba(94,224,160,.07), transparent 60%), var(--bg);
+    -webkit-font-smoothing: antialiased; display: flex; justify-content: center; padding: max(16px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom)); }
+  .wrap { width: 100%; max-width: 460px; display: grid; gap: 14px; align-content: start; }
+  .card { border-radius: 22px; background: linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.02)); border: 1px solid var(--line); padding: 18px; box-shadow: 0 20px 60px -30px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.06); }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; } h2 { font-size: 13px; margin: 0; color: var(--fg3); font-weight: 500; letter-spacing: .06em; text-transform: uppercase; }
+  .muted { color: var(--fg3); font-size: 13px; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .grow { flex: 1; min-width: 0; }
+  label.f { display: grid; gap: 6px; font-size: 12.5px; color: var(--fg2); }
+  input.field { width: 100%; height: 42px; border-radius: 12px; border: 1px solid var(--line2); background: rgba(0,0,0,.3); color: var(--fg); padding: 0 12px; font: 13px ui-monospace, Menlo, monospace; outline: none; }
+  input.field:focus { border-color: var(--acc); box-shadow: 0 0 0 3px rgba(141,155,255,.3); }
+  button { font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  .btn { height: 44px; padding: 0 16px; border-radius: 13px; border: 1px solid var(--line2); background: var(--s2); color: var(--fg); font-weight: 600; transition: transform 150ms var(--ease), background 240ms; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+  .btn:active { transform: scale(.97); }
+  .btn.primary { background: linear-gradient(180deg, #98a5ff, #6f7dff); border-color: rgba(160,172,255,.5); color: #fff; box-shadow: 0 10px 30px -10px rgba(111,125,255,.7); }
+  .btn.danger { background: rgba(255,122,122,.14); border-color: rgba(255,122,122,.35); color: var(--bad); }
+  .btn.sm { height: 32px; font-size: 13px; padding: 0 12px; border-radius: 10px; font-weight: 500; }
+  .btn:disabled { opacity: .5; pointer-events: none; }
+  .big { width: 100%; height: 64px; font-size: 17px; border-radius: 18px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 99px; font-size: 12.5px; font-weight: 500; background: var(--s2); border: 1px solid var(--line); color: var(--fg2); }
+  .chip.ok { color: var(--ok); background: rgba(94,224,160,.12); border-color: rgba(94,224,160,.32); }
+  .chip.bad { color: var(--bad); background: rgba(255,122,122,.12); border-color: rgba(255,122,122,.3); }
+  .chip.warn { color: var(--warn); background: rgba(245,184,74,.12); border-color: rgba(245,184,74,.3); }
+  .dot { width: 7px; height: 7px; border-radius: 9px; background: currentColor; position: relative; }
+  .live .dot::after { content: ''; position: absolute; inset: -3px; border-radius: 9px; border: 1.5px solid currentColor; animation: pulse 1.8s ease-out infinite; }
+  @keyframes pulse { from { transform: scale(.6); opacity: .9; } to { transform: scale(2.3); opacity: 0; } }
+  .status { display: grid; gap: 14px; }
+  .clock { font: 600 44px/1 ui-monospace, Menlo, monospace; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .tracks { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .tr { border-radius: 14px; padding: 10px; background: var(--s1); border: 1px solid var(--line); display: grid; gap: 6px; justify-items: center; font-size: 12.5px; color: var(--fg3); transition: border-color 240ms, color 240ms, background 240ms; position: relative; }
+  .tr.want { color: var(--fg2); border-color: var(--line2); }
+  .tr.on { color: var(--ok); border-color: rgba(94,224,160,.35); background: rgba(94,224,160,.08); }
+  .tr.off { opacity: .45; }
+  .tr svg { width: 22px; height: 22px; stroke: currentColor; fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .tr input { position: absolute; top: 8px; right: 8px; accent-color: var(--acc); }
+  .meter { height: 8px; border-radius: 99px; background: rgba(0,0,0,.4); border: 1px solid var(--line); overflow: hidden; }
+  .meter i { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, #5ee0a0, #8d9bff 70%, #ff8fc0); transition: transform 120ms linear; }
+  video { width: 100%; border-radius: 16px; background: #000; display: none; aspect-ratio: 16/9; object-fit: cover; }
+  video.on { display: block; animation: rise 400ms var(--ease) both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+  .log { display: grid; gap: 4px; max-height: 200px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; color: var(--fg2); }
+  .log div { padding: 4px 6px; border-radius: 8px; } .log div:first-child { background: var(--s1); }
+  .msg { position: fixed; inset: 0; z-index: 9; display: grid; place-items: center; padding: 24px; background: rgba(3,4,7,.82); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); text-align: center; font-size: clamp(24px, 6vw, 46px); font-weight: 600; letter-spacing: -.02em; animation: rise 300ms var(--ease) both; }
+  .msg img { max-width: 100%; max-height: 80dvh; border-radius: 16px; }
+  .msg small { display: block; font-size: 14px; color: var(--fg3); font-weight: 400; margin-top: 18px; }
+  details summary { cursor: pointer; color: var(--fg3); font-size: 13px; list-style: none; } details summary::-webkit-details-marker { display: none; }
+  .hide { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="row"><div class="grow"><h2 id="roomName">Room device</h2><h1 id="devName">Not connected</h1></div><span class="chip" id="conn"><span class="dot"></span>offline</span></div>
+
+  <section class="card" id="setup">
+    <div style="display:grid;gap:12px">
+      <h2>Connect</h2>
+      <label class="f">Server<input class="field" id="server" placeholder="https://your-host/meeting" inputmode="url" autocomplete="off"></label>
+      <label class="f">Device token<input class="field" id="token" placeholder="mbd_…" autocomplete="off" type="password"></label>
+      <button class="btn primary" id="connect">Connect</button>
+      <span class="muted" id="setupMsg">Scan the device's QR code in the Rooms tab to fill these in.</span>
+    </div>
+  </section>
+
+  <section class="card status hide" id="panel">
+    <div class="row"><span class="chip" id="state"><span class="dot"></span>idle</span><span class="grow"></span><span class="muted" id="by"></span></div>
+    <div class="clock" id="clock">—</div>
+    <div class="tracks">
+      <label class="tr" id="t-audio"><input type="checkbox" checked aria-label="Send microphone"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>Mic</label>
+      <label class="tr" id="t-cam"><input type="checkbox" checked aria-label="Send camera"><svg viewBox="0 0 24 24"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6H7l1.5-2h7L17 6h1.5A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z"/><circle cx="12" cy="12.5" r="3.5"/></svg>Camera</label>
+      <label class="tr" id="t-screen"><input type="checkbox" checked aria-label="Send screen"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg>Screen</label>
+    </div>
+    <div class="meter" title="Microphone level"><i id="lvl"></i></div>
+    <button class="btn big" id="arm">Allow mic &amp; camera</button>
+    <button class="btn primary big hide" id="start">Start session</button>
+    <button class="btn danger big hide" id="stop">Stop session</button>
+    <button class="btn big hide" id="share">Share this screen</button>
+    <div class="row"><select class="field" id="facing" style="height:36px;font-family:inherit" aria-label="Camera"><option value="user">Front camera</option><option value="environment">Back camera</option></select></div>
+    <video id="preview" playsinline muted autoplay></video>
+    <span class="muted" id="hint">Once allowed, this page follows the room: when anyone starts a session it sends what the room asks for, and stops when the session ends. Keep it open.</span>
+  </section>
+
+  <section class="card">
+    <details><summary>Log · commands · settings</summary>
+      <div style="display:grid;gap:10px;margin-top:12px"><div class="log" id="log"></div><button class="btn sm" id="forget">Forget this device on this browser</button></div>
+    </details>
+  </section>
+</div>
+<script>
+'use strict';
+const $ = (s) => document.querySelector(s);
+const RATE = 16000;
+let SERVER = '', TOKEN = '', st = null, offset = 0, ws = null, audio = null, cam = null, scr = null, armed = { audio: false, cam: false }, seenCmd = new Set(), lastLevel = 0, wake = null;
+
+// ── settings: fragment → localStorage ────────────────────────────────────────────────────────────
+const frag = new URLSearchParams(location.hash.slice(1));
+if (frag.get('token')) { localStorage.setItem('mb.server', frag.get('server') || ''); localStorage.setItem('mb.token', frag.get('token')); }
+SERVER = (localStorage.getItem('mb.server') || '').replace(/\/$/, '') || location.href.replace(/\/device\/.*$/, '');
+TOKEN = localStorage.getItem('mb.token') || '';
+$('#server').value = SERVER; $('#token').value = TOKEN;
+const log = (m) => { const d = document.createElement('div'); d.textContent = new Date().toLocaleTimeString() + '  ' + m; $('#log').prepend(d); while ($('#log').children.length > 60) $('#log').lastChild.remove(); };
+const now = () => Date.now() + offset;
+const H = () => ({ authorization: 'Bearer ' + TOKEN });
+async function api(path, opt = {}) {
+  const r = await fetch(`${SERVER}/api/dev/${path}`, { ...opt, headers: { ...H(), ...(opt.headers || {}) } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(d.error || r.status), { status: r.status, body: d });
+  return d;
+}
+function conn(text, kind = '') { const c = $('#conn'); c.className = 'chip ' + kind; c.innerHTML = `<span class="dot"></span>${text}`; }
+
+$('#connect').onclick = async () => {
+  SERVER = $('#server').value.trim().replace(/\/$/, ''); TOKEN = $('#token').value.trim();
+  localStorage.setItem('mb.server', SERVER); localStorage.setItem('mb.token', TOKEN);
+  start();
+};
+$('#forget').onclick = () => { localStorage.removeItem('mb.server'); localStorage.removeItem('mb.token'); location.hash = ''; location.reload(); };
+
+// ── state: websocket push, long poll as fallback ─────────────────────────────────────────────────
+async function start() {
+  try {
+    const t1 = Date.now(); const s = await api('me'); const t2 = Date.now();
+    offset = s.server_time - (t1 + t2) / 2;
+    history.replaceState(null, '', location.pathname); // token out of the address bar (it is saved on this browser)
+    $('#setup').classList.add('hide'); $('#panel').classList.remove('hide');
+    onState(s); openWs();
+  } catch (e) { $('#setupMsg').textContent = e.status === 401 ? 'That token is not valid (it may have been rotated).' : 'Could not reach the server: ' + e.message; conn('offline', 'bad'); }
+}
+function openWs() {
+  try { ws = new WebSocket(`${SERVER.replace(/^http/, 'ws')}/api/dev/ws?token=${encodeURIComponent(TOKEN)}`); } catch { return pollLoop(); }
+  let opened = false;
+  ws.onopen = () => { opened = true; conn('connected', 'ok'); log('websocket connected'); };
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.type === 'state') { offset = m.server_time - Date.now(); onState(m); } if (m.type === 'error') log('server: ' + m.message); };
+  ws.onclose = () => { conn('reconnecting…', 'warn'); ws = null; setTimeout(opened ? openWs : pollLoop, opened ? 2000 : 0); };
+}
+let polling = false;
+async function pollLoop() {   // for networks that block websockets
+  if (polling) return; polling = true; log('using long poll');
+  while (!ws) {
+    try { const s = await api(`poll?wait=25&session=${st?.session?.id || 'none'}`); conn('connected (poll)', 'ok'); onState(s); }
+    catch (e) { conn('offline', 'bad'); await new Promise((r) => setTimeout(r, 3000)); }
+  }
+  polling = false;
+}
+
+function onState(s) {
+  st = s;
+  $('#devName').textContent = s.device.name; $('#roomName').textContent = s.room?.name || 'no room'; document.title = `${s.device.name} · ${s.room?.name || ''}`;
+  for (const k of ['audio', 'cam', 'screen']) { const el = $('#t-' + k); el.classList.toggle('want', !!s.device.caps[k]); el.classList.toggle('off', !s.device.caps[k]); el.querySelector('input').disabled = !s.device.caps[k]; }
+  $('#facing').parentElement.classList.toggle('hide', !s.device.caps.cam);
+  const live = !!s.session;
+  $('#state').className = 'chip ' + (live ? 'ok live' : ''); $('#state').innerHTML = `<span class="dot"></span>${live ? 'session live' : 'no session'}`;
+  $('#by').textContent = live ? 'started by ' + String(s.session.started_by || '').replace(/^device:/, '') : '';
+  $('#start').classList.toggle('hide', live); $('#stop').classList.toggle('hide', !live);
+  $('#arm').classList.toggle('hide', !needsArm());
+  for (const c of s.commands || []) runCommand(c);
+  sync();
+}
+const needsArm = () => st && ((st.device.caps.audio && !armed.audio) || (st.device.caps.cam && !armed.cam));
+setInterval(() => { $('#clock').textContent = st?.session ? fmt(now() - st.session.started_at) : '—'; }, 500);
+const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+
+// ── start / stop the room's session (any device may) ─────────────────────────────────────────────
+$('#start').onclick = async () => { $('#start').disabled = true; try { if (needsArm()) await arm(); onState({ ...st, ...(await api('me')) }); await api('start', { method: 'POST' }); log('session started'); } catch (e) { log('start: ' + e.message); } $('#start').disabled = false; };
+$('#stop').onclick = async () => { $('#stop').disabled = true; try { await api('stop', { method: 'POST' }); log('session stopped'); } catch (e) { log('stop: ' + e.message); } $('#stop').disabled = false; };
+
+// ── permissions once; then follow the room ───────────────────────────────────────────────────────
+let micStream = null, camStream = null;
+async function arm() {
+  const want = st.device.caps;
+  try {
+    if (want.audio && !micStream) { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); armed.audio = true; meterOn(); }
+    if (want.cam && !camStream) { camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: $('#facing').value, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15 } } }); armed.cam = true; $('#preview').srcObject = camStream; $('#preview').classList.add('on'); }
+    log('permissions granted'); keepAwake();
+  } catch (e) { log('permission: ' + e.message); alert('Allow the microphone / camera for this page to work as a room device.'); }
+  $('#arm').classList.toggle('hide', !needsArm());
+  sync();
+}
+$('#arm').onclick = arm;
+$('#facing').onchange = async () => { if (!camStream) return; const was = !!cam; stopCam(); camStream.getTracks().forEach((t) => t.stop()); camStream = null; armed.cam = false; await arm(); if (was) sync(); };
+for (const k of ['audio', 'cam', 'screen']) $('#t-' + k + ' input').onchange = sync;
+async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
+addEventListener('visibilitychange', () => { if (!document.hidden && micStream) keepAwake(); });
+
+// what should be running right now
+function sync() {
+  if (!st) return;
+  const on = (k) => st.want[k] && $('#t-' + k + ' input').checked;
+  if (on('audio') && micStream) startAudio(); else stopAudio();
+  if (on('cam') && camStream) startCam(); else stopCam();
+  if (!on('screen')) stopScreen();
+  $('#share').classList.toggle('hide', !(on('screen') && !scr && navigator.mediaDevices?.getDisplayMedia));
+  if (on('screen') && !navigator.mediaDevices?.getDisplayMedia) log('this browser cannot share its screen (phones cannot); use a desktop browser');
+  for (const k of ['audio', 'cam', 'screen']) $('#t-' + k).classList.toggle('on', !!({ audio, cam, screen: scr })[k]);
+}
+
+// ── microphone → 16 kHz 16-bit PCM over a websocket ──────────────────────────────────────────────
+const WORKLET = `class P extends AudioWorkletProcessor { constructor(o) { super(); this.r = sampleRate / ${RATE}; this.t = 0; this.buf = new Int16Array(1600); this.n = 0; this.sum = 0; }
+  process(inputs) { const x = inputs[0][0]; if (!x) return true;
+    for (; this.t < x.length; this.t += this.r) { const i = Math.floor(this.t), f = this.t - i, v = x[i] + ((x[i + 1] ?? x[i]) - x[i]) * f;
+      const s = Math.max(-1, Math.min(1, v)); this.buf[this.n++] = s * 32767; this.sum += s * s;
+      if (this.n === 1600) { this.port.postMessage({ pcm: this.buf.buffer, rms: Math.sqrt(this.sum / 1600) }, [this.buf.buffer]); this.buf = new Int16Array(1600); this.n = 0; this.sum = 0; } }
+    this.t -= x.length; return true; } } registerProcessor('pcm16k', P);`;
+let actx = null, node = null;
+async function meterOn() {
+  actx = new AudioContext();
+  await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
+  const src = actx.createMediaStreamSource(micStream);
+  node = new AudioWorkletNode(actx, 'pcm16k');
+  src.connect(node);
+  node.port.onmessage = ({ data }) => { lastLevel = Math.min(1, data.rms * 6); $('#lvl').style.transform = `scaleX(${Math.sqrt(lastLevel)})`; if (audio?.ws?.readyState === 1) audio.ws.send(data.pcm); };
+  document.addEventListener('click', () => actx.resume(), { once: true });
+}
+function startAudio() {
+  if (audio && audio.session === st.session.id) return;
+  stopAudio();
+  actx?.resume();
+  const sid = st.session.id;
+  const a = audio = { session: sid, ws: null };
+  const open = () => {
+    if (audio !== a) return;
+    a.ws = new WebSocket(`${SERVER.replace(/^http/, 'ws')}/api/dev/audio?session=${sid}&rate=${RATE}&token=${encodeURIComponent(TOKEN)}`);
+    a.ws.binaryType = 'arraybuffer';
+    a.ws.onopen = () => log('mic → server'); a.ws.onclose = (e) => { if (audio === a && e.code !== 4009 && e.code !== 4004) setTimeout(open, 1500); };
+  };
+  open(); sync();
+}
+function stopAudio() { if (!audio) return; const a = audio; audio = null; try { a.ws?.close(); } catch {} log('mic stopped'); sync(); }
+
+// ── camera / screen → MediaRecorder chunks, posted in order (resent on failure) ────────────────
+const MIME = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
+function recorder(stream, track) {
+  const sid = st.session.id, seg = Math.random().toString(36).slice(2, 10), t0 = Math.round(now());
+  const vOnly = new MediaStream(stream.getVideoTracks());
+  const mr = new MediaRecorder(vOnly, { mimeType: MIME, videoBitsPerSecond: track === 'screen' ? 900_000 : 600_000 });
+  const q = []; let seq = 0, busy = false, done = false;
+  const pump = async () => {
+    if (busy) return; busy = true;
+    while (q.length) {
+      try { await api(`media?session=${sid}&track=${track}&seg=${seg}&seq=${seq}&t0=${t0}&mime=${encodeURIComponent(mr.mimeType || MIME)}`, { method: 'POST', body: q[0] }); q.shift(); seq++; }
+      catch (e) {
+        if (e.status === 409 && e.body?.next_seq !== undefined && e.body.next_seq > seq) { const skip = e.body.next_seq - seq; q.splice(0, skip); seq = e.body.next_seq; continue; }
+        if (e.status === 409 || e.status === 404) { q.length = 0; break; } // session is over
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+    busy = false;
+    if (done && !q.length) api(`media/end?session=${sid}&track=${track}&seg=${seg}`, { method: 'POST' }).catch(() => {});
+  };
+  mr.ondataavailable = (e) => { if (e.data.size) { q.push(e.data); pump(); } };
+  mr.onstop = () => { done = true; pump(); };
+  mr.start(2000);
+  log(`${track} → server (${(mr.mimeType || MIME).split(';')[0]})`);
+  return { session: sid, stop: () => { try { mr.state !== 'inactive' && mr.stop(); } catch {} } };
+}
+function startCam() { if (cam && cam.session === st.session.id) return; stopCam(); if (!MIME) return log('this browser cannot record video'); cam = recorder(camStream, 'cam'); }
+function stopCam() { if (!cam) return; cam.stop(); cam = null; log('camera stopped'); }
+$('#share').onclick = async () => {
+  try {
+    const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10 } }, audio: false });
+    s.getVideoTracks()[0].onended = () => { stopScreen(); sync(); };
+    scr = recorder(s, 'screen'); scr.stream = s; sync();
+  } catch (e) { log('screen: ' + e.message); }
+};
+function stopScreen() { if (!scr) return; scr.stop(); scr.stream?.getTracks().forEach((t) => t.stop()); scr = null; log('screen stopped'); }
+
+// ── heartbeat: level, what is running, battery ───────────────────────────────────────────────────
+setInterval(async () => {
+  if (!st) return;
+  let battery; try { const b = await navigator.getBattery?.(); if (b) battery = Math.round(b.level * 100) / 100; } catch {}
+  const hb = { level: lastLevel, streaming: { audio: !!audio, cam: !!cam, screen: !!scr }, battery, ua: navigator.userAgent.slice(0, 120) };
+  if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'hb', ...hb })); else api('hb', { method: 'POST', body: JSON.stringify(hb) }).catch(() => {});
+}, 3000);
+
+// ── commands from the server / agents ────────────────────────────────────────────────────────────
+function ack(seq, result) { if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'ack', seq, result })); else api('ack', { method: 'POST', body: JSON.stringify({ seq, result }) }).catch(() => {}); }
+function overlay(html, ms = 8000) { const d = document.createElement('div'); d.className = 'msg'; d.innerHTML = html + '<small>tap to close</small>'; d.onclick = () => d.remove(); document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
+function runCommand(c) {
+  if (seenCmd.has(c.seq)) return; seenCmd.add(c.seq);
+  log(`command #${c.seq} ${c.type}${c.text ? ': ' + c.text : ''}`);
+  if (c.type === 'play') {
+    const src = /^https?:/.test(c.url) ? c.url : `${SERVER}/${c.url}?token=${encodeURIComponent(TOKEN)}`;
+    new Audio(src).play().then(() => ack(c.seq, 'played')).catch((e) => ack(c.seq, 'blocked: ' + e.message));
+    if (c.text) overlay(c.text.replace(/[<&]/g, (x) => ({ '<': '&lt;', '&': '&amp;' }[x])), 6000);
+  } else if (c.type === 'message') { overlay(String(c.text || '').replace(/[<&]/g, (x) => ({ '<': '&lt;', '&': '&amp;' }[x]))); ack(c.seq, 'shown'); }
+  else if (c.type === 'show' && /^https?:/.test(c.url || '')) { overlay(`<img src="${encodeURI(c.url)}" alt="">`, 20000); ack(c.seq, 'shown'); }
+  else if (c.type === 'start') { api('start', { method: 'POST' }).catch(() => {}); ack(c.seq, 'ok'); }
+  else if (c.type === 'stop') { api('stop', { method: 'POST' }).catch(() => {}); ack(c.seq, 'ok'); }
+  else ack(c.seq, 'unknown command on this example device');
+}
+
+if (TOKEN) start();
+</script>
+</body>
+</html>

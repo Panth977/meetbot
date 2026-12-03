@@ -7,3 +7,4 @@ for d in gateway transcriber; do
   cp shared/kit.mjs shared/google.mjs $d/
   cp shared/ui.css shared/ui.js $d/public/
 done
+cp shared/qrcode.js gateway/public/   # QR codes for room devices (MIT, Kazuhiko Arase)

@@ -6,6 +6,7 @@ gateway/public/ui.css
 gateway/public/ui.js
 transcriber/public/ui.css
 transcriber/public/ui.js
+gateway/public/qrcode.js
 
 # personal deployment notes and one-off tools (not published)
 local/

@@ -17,6 +17,8 @@ recognition (local open-source models, no per-minute fees).
 - **Speakers**: voiceprints that carry across meetings. Several people on one account (a room microphone) are
   told apart by voice.
 - **Archive**: every call lives on disk; finished meetings can also be copied to the bot's Google Drive.
+- **Rooms**: microphones, cameras and screens in a real meeting room record a meeting into the same pipeline;
+  any device or the app starts it, the others follow. A QR code turns any phone into a device.
 - **MCP**: `join_call`, `speak`, `send_chat`, `get_frame`, `list_calendar`, `decide_meeting`, `get_transcript`,
   `set_notes`, `add_label` and more, so an AI assistant can attend, take notes and act.
 
@@ -39,7 +41,7 @@ private network:
 
 | Folder | What |
 | --- | --- |
-| `gateway/` | bot service: join / subscribe / emit / msg API, websocket streams, calendar sync and auto-join, the call archive, MCP at `/meeting/mcp`, the calendar and live-calls pages |
+| `gateway/` | bot service: join / subscribe / emit / msg API, websocket streams, calendar sync and auto-join, rooms and their devices (`rooms.mjs`, `public/device/`), the call archive, MCP at `/meeting/mcp`, the calendar and live-calls pages |
 | `transcriber/` | watches the archive, transcribes each utterance, assigns speakers, meeting data (timeline, captions, labels, notes), optional Google Drive archive, MCP at `/meeting/t/mcp` |
 | `embedder/` | the local speech service (Python, CPU) |
 | `shared/` | login + bearer auth + a minimal MCP server (`kit.mjs`), Google service-account client (`google.mjs`), the design system (`ui.css`, `ui.js`); `prepare.sh` copies them into both services |
@@ -123,6 +125,67 @@ Archive per call (`archive/<date>-<call id>/`, written live): `call.json`, `even
 `participants.json`, `audio/<participant>/<start-ms>.wav` + `utterances.jsonl` (one file per spoken sentence per
 person), `recording.mp4`.
 
+## Rooms
+
+Meetings in a physical room, recorded by **devices** instead of a bot: microphones, cameras, a screen, a phone on
+the table. A room has any number of devices; each one sends what it is set up for (audio, camera, screen, or a
+mix) while the room's **session** runs. A session is a call like any other (`platform: "room"`, id `call_…`): it
+writes the same archive folder, so transcripts, speakers, the meeting view, notes, labels, Drive and MCP work on it
+unchanged, and it shows up in the calendar and in Transcripts.
+
+- **Rooms tab** (`/meeting/rooms.html`): rooms, their devices (online, input level, what each is sending), start /
+  stop, "say something in the room", room settings, and every session with its recording.
+- **Any device can start or stop** the room's session; so can the web app or an agent. Every other device of the
+  room learns about it at once (websocket) or on its next long poll, and starts or stops sending.
+- **Two mics, one voice.** In "keep loudest" mode (default) a sentence heard by several mics is kept once, from
+  the mic that heard it loudest (overlap ≥ 40 %); "keep all" keeps every copy.
+- **The recording** is put together when the session ends: screen large with cameras beside it (or a camera grid),
+  plus the room audio, aligned on the server clock. One MP4 like a bot's.
+- **Auto-stop** after N minutes without data from any device (default 10, 0 = never).
+- **Example device**: `/meeting/device/` turns any phone, tablet or laptop browser into a device. Each device in
+  the Rooms tab has a QR code (`/meeting/device/#server=…&token=…`, static until you rotate the token): scan it,
+  allow the mic / camera once, and the page follows the room's sessions by itself; it can also start / stop them,
+  share the screen (desktop browsers), play speech and show messages it is sent. It doubles as the reference
+  client for the API below (one HTML file, no build).
+
+### Device API (`/meeting/api/dev`)
+
+Authenticate with the device's token: `Authorization: Bearer mbd_…` (or `?token=` where headers are impossible).
+CORS is open, so a device page may live anywhere.
+
+| Verb | Call | Notes |
+| --- | --- | --- |
+| state | `GET /api/dev/me` | `{server_time, device {id, name, caps}, room, session {id, started_at, started_by} \| null, record, want {audio, cam, screen}, audio {rate:16000, format:"s16le"}, commands []}` |
+| long poll | `GET /api/dev/poll?wait=25&session=<id\|none>&after=<seq>` | returns at once when the session differs from `session` or a command is waiting, otherwise after `wait` s. For devices without websockets. |
+| push | `WS /api/dev/ws` | the same state object whenever it changes; send `{type:"ack", seq, result}`, `{type:"hb", …}`, `{type:"start"}`, `{type:"stop"}` |
+| start / stop | `POST /api/dev/start` · `POST /api/dev/stop` | start (or join) / stop the room's session |
+| heartbeat | `POST /api/dev/hb {level 0–1, streaming {audio,cam,screen}, battery, rssi, firmware, note}` | shown in the Rooms tab; polling counts as a heartbeat too |
+| audio | `WS /api/dev/audio?session=<id>&rate=16000` | binary frames of 16-bit little-endian mono PCM at 16 kHz (100 ms frames work well) |
+| audio | `POST /api/dev/audio?session=<id>&t=<server ms of the first sample>` | the same as one chunk per request (simple microcontrollers) |
+| media | `POST /api/dev/media?session=<id>&track=cam\|screen\|av\|audio&seg=<id>&seq=<n>&t0=<server ms>&mime=video/webm` | body = the next MediaRecorder chunk (WebM or MP4). Chunks of one `seg` are appended in `seq` order: a resend is ignored, a gap gets `409 {next_seq}`. `av` / `audio` tracks are also decoded and transcribed live. |
+| media end | `POST /api/dev/media/end?session=<id>&track=…&seg=…` | a segment is finished (e.g. screen share stopped) |
+| ack | `POST /api/dev/ack {seq, result}` | a command was carried out |
+| blob | `GET /api/dev/blob/<name>.wav` | files commands point at (speech) |
+
+Use the device clock offset from `server_time` (e.g. `server_time - (sent + received) / 2`) for `t0` / `t`.
+Send audio one way per device (raw PCM *or* an `av` / `audio` track), not both.
+
+**Commands** reach devices through the same state: built in are `play {url}` (speech from `speak`), `message
+{text}`, `show {url}`, `start`, `stop`; any other `type` with your own fields is passed through as-is (an LED, a
+display, a relay…). Devices acknowledge with `ack`.
+
+### Rooms API (signed in / `MEETBOT_TOKEN`)
+
+`GET /api/rooms` · `POST /api/rooms {name}` · `GET|PATCH|DELETE /api/rooms/:id {name, mic_mode: loudest|all, idle_stop_min}` ·
+`POST /api/rooms/:id/devices {name, caps {audio, cam, screen}}` (returns `token` + `page_url`) ·
+`POST /api/rooms/:id/start|stop` · `POST /api/rooms/:id/commands {type, …, to?: online|audio|cam|screen}` ·
+`GET|PATCH|DELETE /api/devices/:id` · `POST /api/devices/:id/rotate` (new token; old QR codes stop working) ·
+`POST /api/devices/:id/commands {type, …}`. A live session also accepts the call verbs: `emit speak` (devices play
+it), `msg` (a message on the devices), `leave` (stop). Subscribers of `/api/calls/:id/subscribe` get its
+`utterance`, `participant` and `state` events like any call.
+
+MCP (`/meeting/mcp`): `list_rooms`, `get_room`, `start_room_session`, `stop_room_session`, `send_device_command`.
+
 ## Transcripts and speakers
 
 Every utterance is transcribed locally: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`small`,
@@ -148,6 +211,8 @@ Speech for `speak` comes from [Kokoro](https://github.com/thewh1teagle/kokoro-on
 - **Zoom** needs a Zoom Marketplace app (Meeting SDK) and an on-behalf-of token: the bot can only stay while
   its owner is in the call (Zoom's rule since March 2026).
 - Speaker splitting on one shared microphone works well on clean audio; real rooms are harder.
+- Rooms: phones cannot share their screen from a browser (use a desktop browser or your own device); the
+  example page must stay open (it keeps the screen awake where the browser allows).
 - Recording people may require their consent where you live. The bot announces itself by name; tell people.
 
 ## Third-party software
@@ -162,6 +227,7 @@ Speech for `speak` comes from [Kokoro](https://github.com/thewh1teagle/kokoro-on
 | [SeaweedFS](https://github.com/seaweedfs/seaweedfs) | Apache-2.0 | S3 storage for recordings |
 | PostgreSQL, Redis (official images) | their own licences | Attendee's database and queue |
 | [ws](https://github.com/websockets/ws) | MIT | websockets in the gateway |
+| [QR Code Generator](https://github.com/kazuhikoarase/qrcode-generator) (Kazuhiko Arase) | MIT | QR codes for room devices (`shared/qrcode.js`) |
 
 Models are downloaded on first use into `data/models/` and are not part of this repository.
 

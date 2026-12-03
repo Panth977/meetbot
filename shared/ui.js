@@ -55,6 +55,11 @@
     dots: '<circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/>',
     sparkle: '<path d="M12 3.5 13.6 9a2 2 0 0 0 1.4 1.4l5.5 1.6-5.5 1.6a2 2 0 0 0-1.4 1.4L12 20.5 10.4 15A2 2 0 0 0 9 13.6L3.5 12 9 10.4A2 2 0 0 0 10.4 9Z"/>',
     flag: '<path d="M5 21V4.5M5 4.5h11.5l-2 4 2 4H5"/>',
+    room: '<path d="M4 21V5.5A1.5 1.5 0 0 1 5.5 4H14l4 2v15M2.5 21h19"/><path d="M14 4v17M11 12.5h.01"/>',
+    qr: '<rect x="3.5" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="14" y="3.5" width="6.5" height="6.5" rx="1"/><rect x="3.5" y="14" width="6.5" height="6.5" rx="1"/><path d="M14 14h3v3h-3zM20.5 14v.01M17 20.5h3.5V17M14 20.5h.01"/>',
+    camera: '<path d="M3 8.5A2.5 2.5 0 0 1 5.5 6H7l1.5-2h7L17 6h1.5A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z"/><circle cx="12" cy="12.5" r="3.5"/>',
+    cpu: '<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 9.5h5v5h-5zM9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/>',
+    speaker: '<path d="M11 5 6 9H3v6h3l5 4Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/>',
     keyboard: '<rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M7.5 14.5h9"/>',
   };
   const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n] || ''}</svg>`;
@@ -64,7 +69,7 @@
   const initials = (n) => { const p = String(n || '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean); return ((p[0]?.[0] || '?') + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase(); };
   const avatar = (name, id, cls = '') => `<span class="avatar ${cls}" style="--c:${color(id)}" aria-hidden="true">${esc(initials(name))}</span>`;
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const PLAT = { google_meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom', webex: 'Webex' };
+  const PLAT = { google_meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom', webex: 'Webex', room: 'Room' };
 
   // hydrate <i data-icon="name"> placeholders
   function hydrate(root = document) { for (const el of root.querySelectorAll('i[data-icon]')) el.outerHTML = icon(el.dataset.icon, el.className || ''); }
@@ -163,7 +168,7 @@
     const d = document.createElement('div'); d.className = 'dialog bezel palette'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Search');
     d.innerHTML = `<div class="core"><div class="pin">${icon('search', 'i20')}<input placeholder="Search transcripts or jump to…" aria-label="Search" autocomplete="off"><kbd>esc</kbd></div><div class="pl" role="listbox"></div></div>`;
     const inp = d.querySelector('input'), pl = d.querySelector('.pl');
-    const nav = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['speakers', 'Speakers', 'users']];
+    const nav = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['rooms', 'Rooms', 'room'], ['speakers', 'Speakers', 'users']];
     let items = [], at = 0;
     const draw = () => {
       const q = inp.value.trim();
@@ -191,9 +196,9 @@
   // UI.shell({ active, root: '' (gateway pages) | '../' (transcriber pages), onSearch?, here: { transcripts: './' … } })
   function shell(o) {
     const g = o.root ?? '';
-    cfg = { ...o, gw: g, links: { calendar: g || './', transcripts: g + 't/', calls: g + 'calls.html', speakers: g + 't/#s', ...(o.links || {}) } };
+    cfg = { ...o, gw: g, links: { calendar: g || './', transcripts: g + 't/', calls: g + 'calls.html', rooms: g + 'rooms.html', speakers: g + 't/#s', ...(o.links || {}) } };
     cfg.searchHref = cfg.searchHref || cfg.links.transcripts + '#q=';
-    const items = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['speakers', 'Speakers', 'users']];
+    const items = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['rooms', 'Rooms', 'room'], ['speakers', 'Speakers', 'users']];
     const h = document.createElement('header'); h.className = 'topbar';
     h.innerHTML = `<a class="brand" href="${cfg.links.calendar}" aria-label="Meeting home"><span class="mark">${icon('wave')}</span><span>Meeting</span></a>
       <nav class="nav" id="appnav" aria-label="Main">${items.map(([k, l, ic]) => `<a href="${cfg.links[k]}" data-k="${k}" class="${k === o.active ? 'on' : ''}" ${k === o.active ? 'aria-current="page"' : ''}>${icon(ic)}<span>${l}</span></a>`).join('')}</nav>

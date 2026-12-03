@@ -17,6 +17,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
 import { authed, checkLogin, sessionCookie, json, readJson, readBody, loginPage, handleMcp, pcmToWav } from './kit.mjs';
 import { calendar } from './calendar.mjs';
+import { rooms } from './rooms.mjs';
 
 const run = promisify(execFile);
 const PORT = Number(process.env.PORT || 8080);
@@ -91,7 +92,8 @@ function publicCall(c) {
   return {
     id: c.id, url: c.url, platform: c.platform, bot_name: c.bot_name, state: c.state, bot_id: c.bot_id, title: c.title || null,
     calendar_event_id: c.calendar_event_id || null, recording_start_ms: c.recording_start_ms || null, created_at: c.created_at, joined_at: c.joined_at, ended_at: c.ended_at, error: c.error, folder: c.dir,
-    participants: people(c.id), live: hubs.has(c.id) && !!hubs.get(c.id).mixed,
+    participants: people(c.id), live: c.platform === 'room' ? c.state === 'joined_recording' : hubs.has(c.id) && !!hubs.get(c.id).mixed,
+    ...(c.platform === 'room' ? { room_id: c.room_id || null, started_by: c.started_by || null } : {}),
   };
 }
 
@@ -269,6 +271,7 @@ async function fetchBytes(url) {
 }
 
 async function emit(id, e) {
+  { const rc = need(id); if (rooms_.isRoomCall(rc)) return rooms_.emitCall(rc, e); }
   const c = needLive(id);
   let how;
   switch (e.type) {
@@ -321,6 +324,7 @@ async function emit(id, e) {
 }
 
 async function msg(id, { text, to_user_uuid }) {
+  { const rc = need(id); if (rooms_.isRoomCall(rc)) return rooms_.msgCall(rc, { text }); }
   const c = needLive(id);
   if (!text) throw Object.assign(new Error('text is required'), { code: 400 });
   await attendee('POST', `/bots/${c.bot_id}/send_chat_message`, to_user_uuid ? { message: text, to: 'specific_user', to_user_uuid } : { message: text, to: 'everyone' });
@@ -331,6 +335,7 @@ async function msg(id, { text, to_user_uuid }) {
 }
 
 async function leave(id) {
+  { const rc = need(id); if (rooms_.isRoomCall(rc)) return rooms_.leaveCall(rc); }
   const c = needLive(id);
   await attendee('POST', `/bots/${c.bot_id}/leave`);
   return { ok: true };
@@ -446,6 +451,8 @@ function onSubscribe(ws, id, url) {
 // ── MCP ───────────────────────────────────────────────────────────────────────────────────────────
 const S = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false });
 const cal = calendar({ db, join });
+// Rooms: devices in a physical room record a meeting into the same archive (see rooms.mjs).
+const rooms_ = rooms({ db, ARCHIVE, STATE_DIR: path.dirname(process.env.DB_PATH || '/state/gateway.db'), PUBLIC, q, callDir, append, writeJson, saveMeta, publish, people, tts });
 
 const mcpTools = [
   { name: 'join_call', description: 'Send the bot into an online meeting (Google Meet, Microsoft Teams, Zoom). Only the link is needed; logins live on the server. The host may have to admit the bot. Returns the call id.',
@@ -484,6 +491,17 @@ const mcpTools = [
     inputSchema: S({ call_id: { type: 'string' }, url: { type: 'string' }, loop: { type: 'boolean' } }, ['call_id', 'url']), run: (a) => emit(a.call_id, { type: 'video', ...a }) },
   { name: 'leave_call', description: 'Make the bot leave the meeting. The recording is archived afterwards.',
     inputSchema: S({ call_id: { type: 'string' } }, ['call_id']), run: (a) => leave(a.call_id) },
+  { name: 'list_rooms', description: 'Physical meeting rooms with their devices (mics, cameras, screens): online state, what each is sending, and the live session if any.',
+    inputSchema: S({}), run: () => rooms_.list() },
+  { name: 'get_room', description: 'One room: devices and its sessions (newest first). A session id is a call id: get_transcript / get_frame / meeting view work on it.',
+    inputSchema: S({ room_id: { type: 'string' } }, ['room_id']), run: (a) => rooms_.get(a.room_id) },
+  { name: 'start_room_session', description: "Start recording a meeting in a room: every device of the room starts sending what it is set up for (audio / camera / screen). Returns the session (call id). Idempotent while one is live.",
+    inputSchema: S({ room_id: { type: 'string' } }, ['room_id']), run: (a) => rooms_.start(a.room_id, 'agent') },
+  { name: 'stop_room_session', description: 'Stop the live session of a room. The recording (recording.mp4) is put together afterwards; the transcript is already being written.',
+    inputSchema: S({ room_id: { type: 'string' } }, ['room_id']), run: (a) => rooms_.stop(a.room_id, 'agent') },
+  { name: 'send_device_command', description: 'Send a command to a room device (or every device of a room). Built in: speak {text, lang} (the device plays the speech), play {url}, message {text}, show {url}. Any other type is passed through to the device as-is.',
+    inputSchema: S({ room_id: { type: 'string', description: 'every device of this room' }, device_id: { type: 'string', description: 'or one device' }, type: { type: 'string' }, text: { type: 'string' }, url: { type: 'string' }, lang: { type: 'string' }, data: { type: 'object', description: 'extra fields for your own command types' } }, ['type']),
+    run: (a) => { const { room_id, device_id, data, ...rest } = a; if (!room_id && !device_id) throw new Error('room_id or device_id'); return rooms_.command(device_id ? { device: device_id } : { room: room_id }, { ...(data || {}), ...rest }); } },
   { name: 'admit_waiting', description: 'Admit everyone from the waiting room (only works when the bot is host).',
     inputSchema: S({ call_id: { type: 'string' } }, ['call_id']), run: async (a) => { const c = needLive(a.call_id); await attendee('POST', `/bots/${c.bot_id}/admit_from_waiting_room`); return { ok: true }; } },
 ];
@@ -520,6 +538,14 @@ const server = http.createServer(async (req, res) => {
       return void onHook(p.split('/')[2], ev).catch((e) => console.error('hook', e));
     }
     if (p === '/healthz') return json(res, 200, { ok: true, version: VERSION });
+    // devices (their own tokens) and the example device page are outside the admin login
+    if (await rooms_.deviceHttp(req, res, url)) return;
+    if (req.method === 'GET' && (p === '/device' || p.startsWith('/device/'))) {
+      if (p === '/device') { res.writeHead(301, { location: 'device/' }); return res.end(); }
+      const f = path.join(STATIC, 'device', p === '/device/' ? 'index.html' : path.normalize(p.slice('/device/'.length)));
+      if (f.startsWith(path.join(STATIC, 'device')) && fs.existsSync(f) && fs.statSync(f).isFile()) return sendFile(req, res, f, MIME[path.extname(f)] || 'application/octet-stream');
+      return json(res, 404, { error: 'not found' });
+    }
     if (p === '/api/login' && req.method === 'POST') {
       const { username, password } = await readJson(req);
       if (!checkLogin(username, password)) return json(res, 401, { error: 'wrong login' });
@@ -533,16 +559,17 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/mcp') return handleMcp(req, res, {
       name: 'meetbot-calls', version: VERSION, tools: mcpTools,
-      instructions: 'MeetBot sends a bot into online meetings (Meet, Teams, Zoom). join_call with a link, then speak / send_chat / show_image / share_screen while it is in the call, and leave_call. Recordings and per-speaker audio are archived on the server; transcripts come from the separate meetbot-transcript server.',
+      instructions: 'MeetBot sends a bot into online meetings (Meet, Teams, Zoom). join_call with a link, then speak / send_chat / show_image / share_screen while it is in the call, and leave_call. Rooms: physical meeting rooms whose devices record a meeting (list_rooms, start_room_session, stop_room_session, send_device_command); a room session is a call like any other. Recordings and per-speaker audio are archived on the server; transcripts come from the separate meetbot-transcript server.',
     });
     if (p === '/api/join' && req.method === 'POST') return json(res, 200, await join(await readJson(req)));
+    if (p.startsWith('/api/rooms') || p.startsWith('/api/devices/')) { const r = await rooms_.appHttp(req, url, readJson); if (r !== undefined) return json(res, 200, r); }
     if (p === '/api/calendar' && req.method === 'GET') {
       await Promise.race([cal.fresh(), new Promise((r) => setTimeout(r, 4000))]);
       const from = Date.parse(url.searchParams.get('from') || '') || Date.now() - 7 * 86400_000;
       const to = Date.parse(url.searchParams.get('to') || '') || Date.now() + 7 * 86400_000;
       // Calls started by hand (no calendar invite) show up too, as recorded meetings.
       const manual = db.prepare('SELECT * FROM calls WHERE calendar_event_id IS NULL AND COALESCE(joined_at, created_at) BETWEEN ? AND ?').all(from, to)
-        .filter((c) => c.bot_id && !['fatal_error', 'data_deleted'].includes(c.state)).map((c) => ({ id: `call:${c.id}`, title: c.title || `${{ google_meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom' }[c.platform] || c.platform} call`, start_ms: c.joined_at || c.created_at,
+        .filter((c) => (c.bot_id || c.platform === 'room') && !['fatal_error', 'data_deleted'].includes(c.state)).map((c) => ({ id: `call:${c.id}`, title: c.title || `${{ google_meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom', room: 'Room' }[c.platform] || c.platform} call`, start_ms: c.joined_at || c.created_at,
           end_ms: c.ended_at || Math.max(Date.now(), (c.joined_at || c.created_at) + 15 * 60_000), meet_url: c.url, status: 'approved', decided_by: 'manual', call_id: c.id, call_state: c.state,
           attendees: [], recurring: false, manual: true, all_day: false, cancelled: false }));
       return json(res, 200, { status: cal.status(), events: [...cal.list(from, to), ...manual].sort((a, b) => a.start_ms - b.start_ms) });
@@ -590,6 +617,9 @@ server.on('upgrade', (req, socket, head) => {
     if (viaEdge(req) || url.searchParams.get('k') !== INGEST_KEY) return socket.destroy();
     return wss.handleUpgrade(req, socket, head, (ws) => onIngest(ws, ing[1], ing[2]));
   }
+  const dev = rooms_.deviceUpgrade(req, url);
+  if (dev === false) return socket.destroy();
+  if (dev) return wss.handleUpgrade(req, socket, head, dev);
   const sub = url.pathname.match(/^\/api\/(?:calls\/(call_[a-f0-9]+)\/)?subscribe$/);
   if (sub && authed(req, url)) return wss.handleUpgrade(req, socket, head, (ws) => onSubscribe(ws, sub[1] || null, url));
   socket.destroy();

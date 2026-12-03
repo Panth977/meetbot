@@ -8,7 +8,7 @@
 <title>Meeting · Live calls</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap">
-<link rel="stylesheet" href="ui.css?v=1796240105">
+<link rel="stylesheet" href="ui.css?v=1796290000">
 <style>
   body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: 380px minmax(0, 1fr); gap: 20px; padding: 4px 20px 0; }
@@ -116,7 +116,7 @@
   </aside>
   <section id="detail"></section>
 </main>
-<script src="ui.js?v=1796240105"></script>
+<script src="ui.js?v=1796290000"></script>
 <script>
 const { icon, esc } = UI;
 const $ = (s, el = document) => el.querySelector(s);
@@ -125,7 +125,7 @@ const day = (ms) => ms ? new Date(ms).toLocaleString([], { month: 'short', day: 
 const LIVE = ['joined_recording', 'joined_not_recording', 'joined_recording_paused', 'joined_recording_permission_denied'];
 const human = (s) => String(s || '').replace(/_/g, ' ');
 const pill = (s) => { const live = LIVE.includes(s); return `<span class="chip sm ${live ? 'ok live' : s === 'fatal_error' ? 'bad' : /wait|joining|staged|ready/.test(s) ? 'warn' : s === 'ended' ? 'info' : ''}"><span class="dot"></span>${esc(human(s))}</span>`; };
-const plat = { google_meet: 'Meet', teams: 'Teams', zoom: 'Zoom', webex: 'Webex' };
+const plat = { google_meet: 'Meet', teams: 'Teams', zoom: 'Zoom', webex: 'Webex', room: 'Room' };
 let sel = new URLSearchParams(location.hash.slice(1)).get('c'), ws, listDrawn = false;
 
 UI.shell({ active: 'calls', root: '' });
