@@ -27,7 +27,8 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 
 const RATE = 16000, SIL_MS = 700, MAX_MS = 25000, MIN_MS = 400, RMS_ON = 350;
-const HOLD_MS = 1800;          // an utterance waits this long for overlapping ones from other mics
+const HOLD_MS = 3000;          // an utterance waits this long for overlapping ones from other mics
+const KEEP_MS = 30_000;        // kept lines stay comparison partners this long (a far mic over a slow network closes late)
 const ONLINE_MS = 45_000;      // a device is online when it polled / sent within this window
 const TRACKS = new Set(['cam', 'screen', 'av', 'audio']);
 const EXT = (mime) => (/mp4/.test(mime) ? 'mp4' : /ogg/.test(mime) ? 'ogg' : 'webm');
@@ -298,6 +299,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   // re-anchored to the arrival time when the stream had a gap.
   const sinks = new Map(); // `${call}|${device}` → sink
   const pending = new Map(); // call → [{ u, rms, wav, dev, hold }]
+  const kept = new Map();    // call → [{ u, rms, at }] lines already written, for late duplicates
   function sink(c, d) {
     const k = `${c.id}|${d.id}`;
     if (sinks.has(k)) return sinks.get(k);
@@ -372,7 +374,8 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     if (!ready.length) return;
     const drop = new Set();
     if ((room?.mic_mode || 'loudest') === 'loudest') {
-      for (const a of ready) for (const b of list) {
+      const partners = [...list, ...(kept.get(cid) || [])];
+      for (const a of ready) for (const b of partners) {
         if (a === b || a.u.participant_uuid === b.u.participant_uuid) continue;
         const ov = Math.min(a.u.end_ms, b.u.end_ms) - Math.max(a.u.start_ms, b.u.start_ms);
         const shorter = Math.min(a.u.end_ms - a.u.start_ms, b.u.end_ms - b.u.start_ms);
@@ -385,9 +388,12 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       fs.mkdirSync(path.join(callDir(c), path.dirname(rel)), { recursive: true });
       fs.writeFileSync(path.join(callDir(c), rel), wavOf(x.pcm));
       const u = { ...x.u, file: rel };
+      if (!kept.has(cid)) kept.set(cid, []);
+      kept.get(cid).push({ u: x.u, rms: x.rms, at: now });
       append(c, 'utterances.jsonl', u);
       publish(c.id, 'utterance', u);
     }
+    kept.set(cid, (kept.get(cid) || []).filter((k) => now - k.at < KEEP_MS));
     const rest = list.filter((x) => !ready.includes(x));
     // keep ready ones a little longer as comparison partners for late arrivals
     pending.set(cid, rest);
