@@ -244,7 +244,7 @@ function sessRow(s) {
         ${kinds.filter((k) => k !== 'mic').map((k) => `<span class="cap">${icon(k === 'screen' ? 'monitor' : 'camera', 'i12')}${k === 'av' ? 'cam+mic' : k}</span>`).join('')}
         <span class="cap">${icon('transcript', 'i12')}${s.utterances} line${s.utterances === 1 ? '' : 's'}</span>
         ${s.live ? '' : s.recording ? `<span class="cap live" style="animation:none">${icon('check', 'i12')}recording</span>` : s.composing ? `<span class="cap"><span class="spin" style="width:10px;height:10px"></span>making video</span>` : ''}</div></div>
-    <div class="sa"><a class="btn sm ${s.live ? '' : 'primary'}" href="t/meeting.html#m=${s.id}">${icon('play', 'i14')}Open</a></div>
+    <div class="sa">${s.live || s.composing ? '' : `<button class="btn sm icon ghost" data-recompose="${s.id}" title="Rebuild the recording" aria-label="Rebuild the recording">${icon('refresh', 'i14')}</button>`}<a class="btn sm ${s.live ? '' : 'primary'}" href="t/meeting.html#m=${s.id}">${icon('play', 'i14')}Open</a></div>
   </div>`;
 }
 
@@ -285,6 +285,7 @@ function bind(r) {
   UI.bindSeg($('#micSeg'), (b) => { api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ mic_mode: b.dataset.v }) }).then(() => UI.ok(b.dataset.v === 'all' ? 'Every mic is kept' : 'Only the loudest copy is kept')).catch(UI.err); });
   $('#idle').onchange = () => api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ idle_stop_min: +$('#idle').value }) }).then(() => UI.ok('Saved')).catch(UI.err);
   if ($('#say')) $('#say').onsubmit = (e) => { e.preventDefault(); const t = $('#sayText').value.trim(); if (!t) return; UI.busy($('#say .btn'), async () => { try { const x = await api(`rooms/${r.id}/commands`, { method: 'POST', body: JSON.stringify({ type: 'speak', text: t, to: 'online' }) }); $('#sayText').value = ''; UI.ok(`Sent to ${x.sent.length} device${x.sent.length === 1 ? '' : 's'}`); } catch (er) { UI.err(er); } }); };
+  for (const b of document.querySelectorAll('[data-recompose]')) b.onclick = (e) => { e.stopPropagation(); UI.busy(b, async () => { try { await api(`rooms/sessions/${b.dataset.recompose}/recompose`, { method: 'POST' }); UI.ok('Rebuilding the recording'); await refresh(); } catch (er) { UI.err(er); } }); };
   for (const el of document.querySelectorAll('.dev')) {
     const d = r.devices.find((x) => x.id === el.dataset.dev);
     el.querySelector('[data-a="qr"]').onclick = () => qr(d);

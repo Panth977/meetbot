@@ -30,6 +30,7 @@ const RATE = 16000, SIL_MS = 700, MAX_MS = 25000, MIN_MS = 400, RMS_ON = 350;
 const HOLD_MS = 3000;          // an utterance waits this long for overlapping ones from other mics
 const KEEP_MS = 30_000;        // kept lines stay comparison partners this long (a far mic over a slow network closes late)
 const ONLINE_MS = 45_000;      // a device is online when it polled / sent within this window
+const GRACE_MS = 10_000;       // after Stop, devices still deliver their last chunks (MediaRecorder flushes on stop)
 const TRACKS = new Set(['cam', 'screen', 'av', 'audio']);
 const EXT = (mime) => (/mp4/.test(mime) ? 'mp4' : /ogg/.test(mime) ? 'ogg' : 'webm');
 const id = (p) => `${p}_${crypto.randomBytes(6).toString('hex')}`;
@@ -183,11 +184,6 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   function stopCall(c, by) {
     const now = Date.now();
     exec(`UPDATE calls SET state = 'ended', ended_at = ? WHERE id = ?`, now, c.id);
-    // close every input of the session
-    for (const [k, s] of sinks) if (s.call === c.id) { s.close(); sinks.delete(k); }
-    for (const [k, dec] of decoders) if (k.startsWith(c.id + '|')) { dec.end(); decoders.delete(k); }
-    exec('UPDATE tracks SET end_ms = COALESCE(end_ms, ?) WHERE call_id = ?', now, c.id);
-    flushPending(c.id, true);
     const row = q.get.get(c.id);
     for (const [uuid, p] of Object.entries(people(c.id))) if (!p.left_at) { p.left_at = now; append(row, 'events.jsonl', { type: 'participant_events.join_leave', at: now, data: { event_type: 'leave', participant_uuid: uuid, participant_name: p.name } }); }
     writeJson(row, 'participants.json', people(c.id));
@@ -196,13 +192,26 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     publish(c.id, 'state', { state: 'ended', room_id: c.room_id, by });
     log(`room ${c.room_id}: session ${c.id} stopped by ${by}`);
     notifyRoom(c.room_id);
-    setTimeout(() => compose(c.id).catch((e) => { log(`compose ${c.id}: ${e.message}`); append(row, 'events.jsonl', { type: 'recording_missing', at: Date.now(), error: e.message.slice(0, 300) }); composing.delete(c.id); }), 3000);
+    composing.add(c.id);
+    setTimeout(() => finalize(c.id, now), GRACE_MS);
     return publicSession(q.get.get(c.id));
+  }
+  // After the grace window: close every input of the session, write the last lines, build the recording.
+  function finalize(cid, endedAt) {
+    for (const [k, s] of sinks) if (s.call === cid) { s.close(); sinks.delete(k); }
+    for (const [k, dec] of decoders) if (k.startsWith(cid + '|')) { dec.end(); decoders.delete(k); }
+    exec('UPDATE tracks SET end_ms = COALESCE(end_ms, ?) WHERE call_id = ?', endedAt, cid);
+    setTimeout(() => {
+      flushPending(cid, true);
+      const row = q.get.get(cid);
+      compose(cid).catch((e) => { log(`compose ${cid}: ${e.message}`); append(row, 'events.jsonl', { type: 'recording_missing', at: Date.now(), error: e.message.slice(0, 300) }); composing.delete(cid); });
+    }, 1500);
   }
   function sessionFor(d, sid) {
     const c = sid ? q.get.get(sid) : liveSession(d.room_id);
     if (!c || c.room_id !== d.room_id) throw err(404, 'no such session for this room');
-    if (c.state !== 'joined_recording') throw err(409, 'session has ended');
+    // a session that just ended still takes the devices' last chunks for a few seconds
+    if (c.state !== 'joined_recording' && !(c.ended_at && Date.now() - c.ended_at < GRACE_MS)) throw err(409, 'session has ended');
     return c;
   }
 
@@ -331,7 +340,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
         r.level = Math.min(1, v / 6000);
         feedSeg(c, d, s, fr, v, t + (i / 2 / RATE) * 1000);
       }
-      if (!people(c.id)[d.id]?.joined_at || people(c.id)[d.id]?.left_at) joined(c, d);
+      if ((!people(c.id)[d.id]?.joined_at || people(c.id)[d.id]?.left_at) && q.get.get(c.id)?.state === 'joined_recording') joined(c, d);
     };
     s.close = () => { closeSeg(c, d, s); if (s.fd) { fs.closeSync(s.fd); s.fd = null; } };
     sinks.set(k, s);
@@ -421,9 +430,19 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     try { c = sessionFor(d, url.searchParams.get('session')); } catch (e) { ws.close(4004, e.message); return; }
     const rate = +url.searchParams.get('rate') || RATE;
     if (rate !== RATE) { ws.close(4000, `rate must be ${RATE}`); return; }
+    // Timing: a device should send {"type":"clock","t":<server-clock ms of the next sample>,"n":<samples sent so far>}
+    // before its first frame and now and then; samples are then placed by the device's own clock, so network
+    // stalls and bursts do not shift the audio. Without it, arrival time is used.
+    let n = 0, clk = null;
     ws.on('message', (data, isBinary) => {
-      if (!isBinary) return;
-      try { audioIn(d, c.id, Buffer.from(data)); } catch (e) { ws.close(4009, e.message); }
+      if (!isBinary) {
+        try { const m = JSON.parse(data); if (m.type === 'clock' && Number.isFinite(+m.t)) clk = { t: +m.t, n: Number.isFinite(+m.n) ? +m.n : n }; } catch {}
+        return;
+      }
+      const buf = Buffer.from(data);
+      const at = clk ? clk.t + ((n - clk.n) / RATE) * 1000 : null;
+      n += buf.length >> 1;
+      try { audioIn(d, c.id, buf, at); } catch (e) { ws.close(4009, e.message); }
     });
     ws.on('close', () => { const r = R(d.id); r.streaming = { ...r.streaming, audio: false }; r.level = 0; const s = sinks.get(`${c.id}|${d.id}`); if (s) closeSeg(c, d, s); });
   }
@@ -448,7 +467,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       exec('INSERT INTO tracks (call_id, device_id, kind, seg, mime, file, start_ms) VALUES (?,?,?,?,?,?,?)', c.id, d.id, kind, seg, mime, rel, Math.round(t0));
       t = one('SELECT * FROM tracks WHERE call_id = ? AND device_id = ? AND kind = ? AND seg = ?', c.id, d.id, kind, seg);
       if (kind === 'screen') append(c, 'events.jsonl', { type: 'participant_events.screenshare', at: t0, data: { event_type: 'screenshare_start', participant_uuid: d.id, participant_name: d.name } });
-      if (!people(c.id)[d.id]?.joined_at || people(c.id)[d.id]?.left_at) joined(c, d);
+      if ((!people(c.id)[d.id]?.joined_at || people(c.id)[d.id]?.left_at) && c.state === 'joined_recording') joined(c, d);
     }
     if (seq < t.next_seq) return { ok: true, duplicate: true, next_seq: t.next_seq };
     if (seq > t.next_seq) throw Object.assign(err(409, `expected seq ${t.next_seq}`), { body: { next_seq: t.next_seq } });
@@ -464,7 +483,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     if (decoders.has(k)) return decoders.get(k);
     const ff = spawn('ffmpeg', ['-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let pos = 0; const base = t.start_ms;
-    ff.stdout.on('data', (pcm) => { try { if (q.get.get(c.id)?.state !== 'joined_recording') return; const s = sink(c, d); s.write(pcm, Date.now(), base + (pos / 2 / RATE) * 1000); pos += pcm.length; } catch {} });
+    ff.stdout.on('data', (pcm) => { try { { const cc = q.get.get(c.id); if (!cc || (cc.state !== 'joined_recording' && Date.now() - (cc.ended_at || 0) > GRACE_MS)) return; } const s = sink(c, d); s.write(pcm, Date.now(), base + (pos / 2 / RATE) * 1000); pos += pcm.length; } catch {} });
     ff.on('error', (e) => log(`decoder ${k}: ${e.message}`));
     ff.stdin.on('error', () => {});
     const h = { write: (b) => ff.stdin.write(b), end: () => ff.stdin.end() };
@@ -487,6 +506,22 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
 
   // ── the recording: one MP4 from every track (screen big, cameras beside it; mics mixed) ─────────
   const composing = new Set();
+  function ff(args) {
+    return new Promise((res, rej) => {
+      const p = spawn('nice', ['-n', '10', 'ffmpeg', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
+      let e = ''; p.stderr.on('data', (x) => (e += x).length > 4000 && (e = e.slice(-4000)));
+      p.on('close', (code) => (code === 0 ? res() : rej(new Error(`ffmpeg ${code}: ${e.trim().slice(-600)}`))));
+      p.on('error', rej);
+    });
+  }
+  function probe(file) {
+    return new Promise((res) => {
+      const p = spawn('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], { stdio: ['ignore', 'pipe', 'ignore'] });
+      let o = ''; p.stdout.on('data', (x) => (o += x));
+      p.on('close', () => { const [w, h] = o.trim().split('\n')[0].split(',').map(Number); res(w && h ? { w, h } : null); });
+      p.on('error', () => res(null));
+    });
+  }
   async function compose(cid) {
     const c = q.get.get(cid); if (!c) return;
     composing.add(cid);
@@ -503,45 +538,51 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || mics[0].device_id;
       useMics = mics.filter((m) => m.device_id === best);
     }
-    const W = 1280, H = 720, args = ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x0b0c10:s=${W}x${H}:r=15:d=${D.toFixed(2)}`];
-    const fl = []; let n = 1;
+    // Two passes, then a mux: with the WebM cameras and the raw mics in one filter graph ffmpeg starves the
+    // audio (a 60 s session came out with 12 s of sound).
+    const W = 1280, H = 720, out = path.join(dir, 'recording.mp4'), tmpV = out + '.v.mp4', tmpA = out + '.a.m4a';
     const screens = vids.filter((v) => v.kind === 'screen');
     const camDevs = [...new Set(vids.filter((v) => v.kind !== 'screen').map((v) => v.device_id))];
+    const dims = {};
+    for (const v of vids) dims[v.device_id + v.kind] ??= await probe(path.join(dir, v.file));
+    const portrait = camDevs.length && camDevs.every((d) => { const v = vids.find((x) => x.device_id === d && x.kind !== 'screen'); const m = dims[d + v.kind]; return m && m.h > m.w; });
     const box = (v) => {
       if (v.kind === 'screen') return camDevs.length ? { x: 0, y: 79, w: 1000, h: 562 } : { x: 0, y: 0, w: W, h: H };
-      const i = camDevs.indexOf(v.device_id);
-      if (screens.length) return { x: 1005, y: 79 + i * 160, w: 270, h: 152 };
-      if (camDevs.length === 1) return { x: 0, y: 0, w: W, h: H };
-      if (camDevs.length === 2) return { x: i * 640, y: 180, w: 640, h: 360 };
+      const i = camDevs.indexOf(v.device_id), N = camDevs.length;
+      if (screens.length) return portrait ? { x: 1005 + (i % 2) * 137, y: 79 + Math.floor(i / 2) * 240, w: 132, h: 235 } : { x: 1005, y: 79 + i * 160, w: 270, h: 152 };
+      if (N === 1) return { x: 0, y: 0, w: W, h: H };
+      if (portrait) { const cols = Math.min(N, 4), rows = Math.ceil(N / cols), cw = Math.floor(W / cols), ch = Math.floor(H / rows); return { x: (i % cols) * cw, y: Math.floor(i / cols) * ch, w: cw, h: ch }; }
+      if (N === 2) return { x: i * 640, y: 180, w: 640, h: 360 };
       return { x: (i % 2) * 640, y: Math.floor(i / 2) * 360, w: 640, h: 360 };
     };
-    let last = '0:v';
+    const vargs = ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x0b0c10:s=${W}x${H}:r=15:d=${D.toFixed(2)}`];
+    const fl = []; let n = 1, last = '0:v';
     for (const v of vids) {
       const off = Math.max(0, (v.start_ms - t0) / 1000);
-      args.push('-i', path.join(dir, v.file));
+      vargs.push('-i', path.join(dir, v.file));
       const b = box(v);
       fl.push(`[${n}:v]setpts=PTS-STARTPTS+${off.toFixed(3)}/TB,fps=15,scale=${b.w}:${b.h}:force_original_aspect_ratio=decrease,pad=${b.w}:${b.h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0c10[v${n}]`);
       fl.push(`[${last}][v${n}]overlay=${b.x}:${b.y}:eof_action=pass[o${n}]`);
       last = `o${n}`; n++;
     }
-    const aIn = [];
-    for (const m of useMics) {
-      args.push('-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', path.join(dir, m.file));
-      const off = Math.max(0, m.start_ms - t0);
-      fl.push(`[${n}:a]adelay=${off}|${off}[a${n}]`); aIn.push(`[a${n}]`); n++;
+    if (fl.length) vargs.push('-filter_complex', fl.join(';'));
+    vargs.push('-map', vids.length ? `[${last}]` : '0:v', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-t', D.toFixed(2), tmpV);
+    await ff(vargs);
+    let hasAudio = false;
+    if (useMics.length) {
+      const aargs = ['-loglevel', 'error', '-y'], af = [], aIn = [];
+      useMics.forEach((m, i) => {
+        aargs.push('-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', path.join(dir, m.file));
+        const off = Math.max(0, m.start_ms - t0);
+        af.push(`[${i}:a]adelay=${off}|${off}[a${i}]`); aIn.push(`[a${i}]`);
+      });
+      af.push(`${aIn.join('')}amix=inputs=${aIn.length}:normalize=0:dropout_transition=0,apad[aout]`);
+      aargs.push('-filter_complex', af.join(';'), '-map', '[aout]', '-c:a', 'aac', '-b:a', '96k', '-t', D.toFixed(2), tmpA);
+      await ff(aargs);
+      hasAudio = true;
     }
-    if (aIn.length) fl.push(`${aIn.join('')}amix=inputs=${aIn.length}:normalize=0:dropout_transition=0[aout]`);
-    const out = path.join(dir, 'recording.mp4');
-    if (fl.length) args.push('-filter_complex', fl.join(';'));
-    args.push('-map', vids.length ? `[${last}]` : '0:v');
-    if (aIn.length) args.push('-map', '[aout]', '-c:a', 'aac', '-b:a', '96k');
-    args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-t', D.toFixed(2), '-movflags', '+faststart', out + '.tmp.mp4');
-    await new Promise((res, rej) => {
-      const ff = spawn('nice', ['-n', '10', 'ffmpeg', ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
-      let e = ''; ff.stderr.on('data', (x) => (e += x).length > 4000 && (e = e.slice(-4000)));
-      ff.on('close', (code) => (code === 0 ? res() : rej(new Error(`ffmpeg ${code}: ${e.trim().slice(-600)}`))));
-      ff.on('error', rej);
-    });
+    await ff(['-loglevel', 'error', '-y', '-i', tmpV, ...(hasAudio ? ['-i', tmpA, '-map', '0:v', '-map', '1:a'] : []), '-c', 'copy', '-movflags', '+faststart', out + '.tmp.mp4']);
+    for (const f of [tmpV, tmpA]) fs.rmSync(f, { force: true });
     fs.renameSync(out + '.tmp.mp4', out);
     const size = fs.statSync(out).size;
     append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size, tracks: tr.length });
@@ -640,6 +681,15 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       if (verb === 'start' && M === 'POST') return start(rid, 'app');
       if (verb === 'stop' && M === 'POST') return stop(rid, 'app');
       if (verb === 'commands' && M === 'POST') return command({ room: rid }, await readJson(req));
+    }
+    // rebuild a finished session's recording.mp4 (after a fix, or if it failed)
+    m = p.match(/^\/api\/rooms\/sessions\/(call_[a-f0-9]+)\/recompose$/);
+    if (m && M === 'POST') {
+      const c = q.get.get(m[1]);
+      if (!c || c.platform !== 'room') throw err(404, 'no such room session');
+      if (c.state === 'joined_recording' || composing.has(c.id)) throw err(409, 'session is still live or being put together');
+      compose(c.id).catch((e) => { log(`compose ${c.id}: ${e.message}`); composing.delete(c.id); });
+      return { ok: true, composing: true };
     }
     m = p.match(/^\/api\/devices\/(dev_[a-f0-9]+)(?:\/([a-z]+))?$/);
     if (m) {

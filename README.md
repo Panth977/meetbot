@@ -143,6 +143,8 @@ unchanged, and it shows up in the calendar and in Transcripts.
   the mic that heard it loudest (overlap ≥ 40 %); "keep all" keeps every copy.
 - **The recording** is put together when the session ends: screen large with cameras beside it (or a camera grid),
   plus the room audio, aligned on the server clock. One MP4 like a bot's.
+- **Stop** keeps taking the devices' last chunks for 10 s (MediaRecorder flushes on stop), then builds the recording; a
+  session's recording can be rebuilt from the Rooms tab.
 - **Auto-stop** after N minutes without data from any device (default 10, 0 = never).
 - **Example device**: `/meeting/device/` turns any phone, tablet or laptop browser into a device. Each device in
   the Rooms tab has a QR code (`/meeting/device/#server=…&token=…`, static until you rotate the token): scan it,
@@ -162,7 +164,7 @@ CORS is open, so a device page may live anywhere.
 | push | `WS /api/dev/ws` | the same state object whenever it changes; send `{type:"ack", seq, result}`, `{type:"hb", …}`, `{type:"start"}`, `{type:"stop"}` |
 | start / stop | `POST /api/dev/start` · `POST /api/dev/stop` | start (or join) / stop the room's session |
 | heartbeat | `POST /api/dev/hb {level 0–1, streaming {audio,cam,screen}, battery, rssi, firmware, note}` | shown in the Rooms tab; polling counts as a heartbeat too |
-| audio | `WS /api/dev/audio?session=<id>&rate=16000` | binary frames of 16-bit little-endian mono PCM at 16 kHz (100 ms frames work well) |
+| audio | `WS /api/dev/audio?session=<id>&rate=16000` | binary frames of 16-bit little-endian mono PCM at 16 kHz (100 ms frames work well). Send a text frame `{"type":"clock","t":<server-clock ms of the next sample>,"n":<samples sent so far>}` first and every few seconds: samples are then placed by the device's clock, so network stalls don't shift the audio. |
 | audio | `POST /api/dev/audio?session=<id>&t=<server ms of the first sample>` | the same as one chunk per request (simple microcontrollers) |
 | media | `POST /api/dev/media?session=<id>&track=cam\|screen\|av\|audio&seg=<id>&seq=<n>&t0=<server ms>&mime=video/webm` | body = the next MediaRecorder chunk (WebM or MP4). Chunks of one `seg` are appended in `seq` order: a resend is ignored, a gap gets `409 {next_seq}`. `av` / `audio` tracks are also decoded and transcribed live. |
 | media end | `POST /api/dev/media/end?session=<id>&track=…&seg=…` | a segment is finished (e.g. screen share stopped) |

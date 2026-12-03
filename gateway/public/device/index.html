@@ -227,7 +227,13 @@ async function meterOn() {
   const src = actx.createMediaStreamSource(micStream);
   node = new AudioWorkletNode(actx, 'pcm16k');
   src.connect(node);
-  node.port.onmessage = ({ data }) => { lastLevel = Math.min(1, data.rms * 6); $('#lvl').style.transform = `scaleX(${Math.sqrt(lastLevel)})`; if (audio?.ws?.readyState === 1) audio.ws.send(data.pcm); };
+  node.port.onmessage = ({ data }) => {
+    lastLevel = Math.min(1, data.rms * 6); $('#lvl').style.transform = `scaleX(${Math.sqrt(lastLevel)})`;
+    const a = audio; if (a?.ws?.readyState !== 1) return;
+    // tell the server when this frame was captured (server clock), every 3 s: network stalls then can't shift the audio
+    if (a.frames++ % 30 === 0) a.ws.send(JSON.stringify({ type: 'clock', t: Math.round(now() - 100 - (actx.baseLatency || 0) * 1000), n: a.n }));
+    a.ws.send(data.pcm); a.n += 1600;
+  };
   document.addEventListener('click', () => actx.resume(), { once: true });
 }
 function startAudio() {
@@ -238,6 +244,7 @@ function startAudio() {
   const a = audio = { session: sid, ws: null };
   const open = () => {
     if (audio !== a) return;
+    a.n = 0; a.frames = 0;  // samples sent on this socket (the server counts the same)
     a.ws = new WebSocket(`${SERVER.replace(/^http/, 'ws')}/api/dev/audio?session=${sid}&rate=${RATE}&token=${encodeURIComponent(TOKEN)}`);
     a.ws.binaryType = 'arraybuffer';
     a.ws.onopen = () => log('mic → server'); a.ws.onclose = (e) => { if (audio === a && e.code !== 4009 && e.code !== 4004) setTimeout(open, 1500); };
