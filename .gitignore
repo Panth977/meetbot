@@ -1,6 +1,7 @@
 gateway/kit.mjs
 transcriber/kit.mjs
 gateway/google.mjs
+gateway/oidc.mjs
 transcriber/google.mjs
 gateway/public/ui.css
 gateway/public/ui.js

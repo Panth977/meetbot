@@ -202,7 +202,7 @@
     const h = document.createElement('header'); h.className = 'topbar';
     h.innerHTML = `<a class="brand" href="${cfg.links.calendar}" aria-label="Meeting home"><span class="mark">${icon('wave')}</span><span>Meeting</span></a>
       <nav class="nav" id="appnav" aria-label="Main">${items.map(([k, l, ic]) => `<a href="${cfg.links[k]}" data-k="${k}" class="${k === o.active ? 'on' : ''}" ${k === o.active ? 'aria-current="page"' : ''}>${icon(ic)}<span>${l}</span></a>`).join('')}</nav>
-      <div class="topbar-r"><button class="cmd" id="cmdk" aria-label="Search (Command K)">${icon('search')}<span>Search transcripts</span><kbd>⌘K</kbd></button><span class="chips" id="chips"></span></div>`;
+      <div class="topbar-r"><button class="cmd" id="cmdk" aria-label="Search (Command K)">${icon('search')}<span>Search transcripts</span><kbd>⌘K</kbd></button><span class="chips" id="chips"></span><button class="me" id="me" aria-label="Account" aria-haspopup="menu" hidden></button></div>`;
     document.body.prepend(h);
     const nav = h.querySelector('#appnav');
     bindSeg(nav, (a, e) => { if (o.onNav && o.onNav(a.dataset.k, e) === false) return false; });
@@ -210,7 +210,28 @@
     addEventListener('keydown', (e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); palette(); } if (e.key === '/' && !e.target.closest('input,textarea,select,[contenteditable]')) { e.preventDefault(); palette(); } });
     statusChips();
     setInterval(statusChips, 30000);
+    account(h.querySelector('#me'));
     return h;
+  }
+  // ── account menu: who is signed in, sign-in settings (admins), sign out ────────────────────────
+  async function account(btn) {
+    const g = cfg.gw ?? '';
+    let me; try { me = await fetch(g + 'api/me').then((r) => (r.ok ? r.json() : null)); } catch {}
+    if (!me) return;
+    btn.innerHTML = avatar(me.name, me.email); btn.hidden = false; btn.title = `${me.name} · ${me.role}`;
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const old = document.querySelector('.menu'); if (old) return old.remove();
+      const m = document.createElement('div'); m.className = 'menu'; m.setAttribute('role', 'menu');
+      const r = btn.getBoundingClientRect(); m.style.top = r.bottom + 8 + 'px'; m.style.right = Math.max(8, innerWidth - r.right) + 'px';
+      m.innerHTML = `<div class="mh">${avatar(me.name, me.email, 'lg')}<div style="min-width:0"><div class="ellipsis" style="font-weight:600">${esc(me.name)}</div><div class="ellipsis mm">${esc(me.email === me.name ? (me.via === 'env' ? 'admin account (.env)' : me.via) : me.email)} · ${esc(me.role)}</div></div></div>
+        ${me.role === 'admin' ? `<a role="menuitem" href="${g}settings.html">${icon('lock')}Sign-in settings</a>` : ''}
+        ${me.via !== 'token' ? `<button role="menuitem" id="so">${icon('logout')}Sign out</button>` : ''}`;
+      document.body.append(m);
+      m.querySelector('#so')?.addEventListener('click', async () => { await fetch(g + 'api/logout', { method: 'POST' }); location.href = g || './'; });
+      const close = (ev) => { if (!m.contains(ev.target)) { m.remove(); removeEventListener('click', close); } };
+      setTimeout(() => addEventListener('click', close));
+    };
   }
   function setActive(k) { const nav = document.getElementById('appnav'); if (!nav) return; for (const a of nav.children) if (a.dataset?.k) { a.classList.toggle('on', a.dataset.k === k); a.toggleAttribute('aria-current', a.dataset.k === k); } seg(nav); }
   const chipState = {};

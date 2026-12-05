@@ -412,7 +412,7 @@ http.createServer(async (req, res) => {
     if (!authed(req, url)) {
       if (p.startsWith('/api') || p === '/mcp') return json(res, 401, { error: 'sign in or send Authorization: Bearer <MEETBOT_TOKEN>' });
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      return res.end(loginPage('.', 'Meeting'));
+      return res.end(loginPage('.', 'Meeting', { ssoBase: '..' }));
     }
     if (p === '/mcp') return handleMcp(req, res, {
       name: 'meetbot-transcript', version: VERSION, tools: mcpTools,

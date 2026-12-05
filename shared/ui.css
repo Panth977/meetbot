@@ -335,3 +335,13 @@ a.chip:hover { background: var(--s3); color: var(--fg); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; animation-delay: 0ms !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
 }
+
+/* account menu */
+.me { width: 34px; height: 34px; border-radius: 99px; display: grid; place-items: center; padding: 0; border: 1px solid var(--line-2); background: var(--s1); cursor: pointer; }
+.me:hover { border-color: var(--line-3); } .me:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+.menu { position: fixed; z-index: 80; width: 260px; padding: 6px; border-radius: 14px; background: var(--glass-2, #15161d); border: 1px solid var(--line-2); box-shadow: var(--shadow-2, 0 20px 50px -12px rgba(0,0,0,.8)); backdrop-filter: blur(18px); display: grid; gap: 2px; animation: rise .22s var(--ease) both; }
+.menu .mh { display: flex; gap: 10px; align-items: center; padding: 8px 8px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; font-size: 13px; }
+.menu .mm { font-size: 12px; color: var(--fg-3); }
+.menu a, .menu button { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 10px; border-radius: 9px; border: 0; background: none; color: var(--fg-2); font: 500 13px/1 var(--font); text-decoration: none; cursor: pointer; text-align: left; }
+.menu a:hover, .menu button:hover { background: var(--s2); color: var(--fg); }
+.menu svg { width: 15px; height: 15px; }
