@@ -85,6 +85,24 @@ To run it on a remote server from your laptop instead: keep the checkout locally
 `DEPLOY_HOST=myserver DEPLOY_DIR=srv/meetbot ./deploy.sh [service…]` (rsync + build + up; `.env`, `data/`,
 `archive/` and `attendee/` stay on the server).
 
+### Single sign-on (company accounts)
+
+`ADMIN_USER` / `ADMIN_PASS` is the one top-level admin. To let everyone else sign in with their company account,
+that admin opens the account menu (top right) › **Sign-in settings** and:
+
+1. creates an **OpenID Connect web app** (confidential client) in the identity provider — Okta, Microsoft Entra ID,
+   Google Workspace, Keycloak, Authentik, Auth0, JumpCloud, Zitadel… any standard OIDC provider;
+2. gives it the **callback URL** shown on the page (`https://<PUBLIC_HOST>/meeting/api/sso/callback`);
+3. pastes the issuer URL, client id and client secret, says who may sign in (allowed email domains, a required group,
+   admin emails or an admin group; groups come from the `groups` claim, configurable), **Check provider**, turn on, **Save**.
+
+The sign-in page then shows **Continue with …**; the `.env` admin login stays available under it as the way back in.
+Sign-in uses the authorization-code flow with PKCE, state and nonce; the ID token is checked against the provider's
+JWKS (RS/PS/ES/EdDSA). The client secret is stored encrypted (key derived from `SESSION_SECRET`) and never sent back to
+the browser. People who signed in are listed on the same page; an admin can block one there (the gateway refuses them
+at once, the transcriber when their session ends — *Session length*, default 12 h). SSO members can use the whole
+app; only admins can change sign-in settings. Tests: `sh prepare.sh && node --test tests/sso.test.mjs`.
+
 Update Attendee: `cd attendee && git pull && cd .. && sh patches/attendee.sh && docker build -t meetbot-attendee:local attendee && docker compose up -d`.
 
 ### A signed-in Google Meet bot (recommended for Meet)

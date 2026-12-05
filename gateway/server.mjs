@@ -15,9 +15,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocketServer } from 'ws';
-import { authed, checkLogin, sessionCookie, json, readJson, readBody, loginPage, handleMcp, pcmToWav } from './kit.mjs';
+import { whoami, checkLogin, sessionCookie, json, readJson, readBody, loginPage, handleMcp, pcmToWav } from './kit.mjs';
 import { calendar } from './calendar.mjs';
 import { rooms } from './rooms.mjs';
+import { sso } from './sso.mjs';
 
 const run = promisify(execFile);
 const PORT = Number(process.env.PORT || 8080);
@@ -453,6 +454,7 @@ const S = (props, required = []) => ({ type: 'object', properties: props, requir
 const cal = calendar({ db, join });
 // Rooms: devices in a physical room record a meeting into the same archive (see rooms.mjs).
 const rooms_ = rooms({ db, ARCHIVE, STATE_DIR: path.dirname(process.env.DB_PATH || '/state/gateway.db'), PUBLIC, q, callDir, append, writeJson, saveMeta, publish, people, tts });
+const sso_ = sso({ db, publicBase: PUBLIC });
 
 const mcpTools = [
   { name: 'join_call', description: 'Send the bot into an online meeting (Google Meet, Microsoft Teams, Zoom). Only the link is needed; logins live on the server. The host may have to admit the bot. Returns the call id.',
@@ -552,11 +554,14 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('set-cookie', sessionCookie());
       return json(res, 200, { ok: true });
     }
-    if (!authed(req, url)) {
+    if (await sso_.http(req, res, url)) return;
+    const who = whoami(req, url);
+    if (!who || sso_.blocked(who)) {
       if (p.startsWith('/api') || p === '/mcp') return json(res, 401, { error: 'sign in or send Authorization: Bearer <MEETBOT_TOKEN>' });
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(loginPage('.', 'Meeting'));
     }
+    if (await sso_.appHttp(req, res, url, who)) return;
     if (p === '/mcp') return handleMcp(req, res, {
       name: 'meetbot-calls', version: VERSION, tools: mcpTools,
       instructions: 'MeetBot sends a bot into online meetings (Meet, Teams, Zoom). join_call with a link, then speak / send_chat / show_image / share_screen while it is in the call, and leave_call. Rooms: physical meeting rooms whose devices record a meeting (list_rooms, start_room_session, stop_room_session, send_device_command); a room session is a call like any other. Recordings and per-speaker audio are archived on the server; transcripts come from the separate meetbot-transcript server.',
@@ -621,7 +626,7 @@ server.on('upgrade', (req, socket, head) => {
   if (dev === false) return socket.destroy();
   if (dev) return wss.handleUpgrade(req, socket, head, dev);
   const sub = url.pathname.match(/^\/api\/(?:calls\/(call_[a-f0-9]+)\/)?subscribe$/);
-  if (sub && authed(req, url)) return wss.handleUpgrade(req, socket, head, (ws) => onSubscribe(ws, sub[1] || null, url));
+  if (sub && whoami(req, url) && !sso_.blocked(whoami(req, url))) return wss.handleUpgrade(req, socket, head, (ws) => onSubscribe(ws, sub[1] || null, url));
   socket.destroy();
 });
 

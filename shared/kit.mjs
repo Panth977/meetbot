@@ -1,5 +1,6 @@
 // Shared by gateway and transcriber (copied into each image at build time).
-// Auth: a signed session cookie for the admin GUI (same login for /calls and /transcript),
+// Auth: a signed session cookie for the web app (same sign-in for gateway and transcriber) — from the
+// ADMIN_USER / ADMIN_PASS login in .env or from single sign-on (OIDC, see oidc.mjs) once an admin turns it on —
 // or `Authorization: Bearer $MEETBOT_TOKEN` for programs and MCP clients.
 // MCP: a minimal Streamable-HTTP server (JSON responses, no SSE), enough for Claude/Manager clients.
 import crypto from 'node:crypto';
@@ -16,36 +17,58 @@ const eq = (a, b) => {
 };
 const sign = (s) => crypto.createHmac('sha256', SECRET).update(s).digest('base64url');
 
-export function mintSession() {
-  const p = Buffer.from(JSON.stringify({ u: USER, exp: Date.now() + TTL })).toString('base64url');
+// A session is a signed cookie: { u: email or ADMIN_USER, n: display name, r: 'admin' | 'member', via: 'env' | 'sso', exp }.
+// Gateway and transcriber share SESSION_SECRET, so one sign-in works for both.
+export function seal(obj, ttlMs) {
+  const p = Buffer.from(JSON.stringify({ ...obj, exp: Date.now() + ttlMs })).toString('base64url');
   return `${p}.${sign(p)}`;
 }
+export function unseal(tok) {
+  const [p, s] = String(tok || '').split('.');
+  if (!p || !s || !eq(sign(p), s)) return null;
+  try { const o = JSON.parse(Buffer.from(p, 'base64url').toString()); return o.exp > Date.now() ? o : null; } catch { return null; }
+}
+
+export function mintSession(user = { u: USER, n: USER, r: 'admin', via: 'env' }, ttl = TTL) { return seal(user, ttl); }
 
 export function cookies(req) {
   return Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((x) => x[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
 }
 
-export function authed(req, url) {
-  const tok = cookies(req).mb_sess;
-  if (tok) {
-    const [p, s] = tok.split('.');
-    if (p && s && eq(sign(p), s)) {
-      try { const { exp } = JSON.parse(Buffer.from(p, 'base64url').toString()); if (exp > Date.now()) return true; } catch {}
-    }
-  }
+/** Who is calling: the session, or the bearer token (acts as admin), or null. */
+export function whoami(req, url) {
+  const s = unseal(cookies(req).mb_sess);
+  if (s) return { u: s.u, n: s.n || s.u, r: s.r || 'admin', via: s.via || 'env' };
   const h = req.headers.authorization || '';
-  if (TOKEN && h.startsWith('Bearer ') && eq(h.slice(7), TOKEN)) return true;
+  if (TOKEN && h.startsWith('Bearer ') && eq(h.slice(7), TOKEN)) return { u: 'token', n: 'API token', r: 'admin', via: 'token' };
   // Websocket clients that cannot set headers may pass ?token=
-  if (TOKEN && url?.searchParams.get('token') && eq(url.searchParams.get('token'), TOKEN)) return true;
-  return false;
+  if (TOKEN && url?.searchParams.get('token') && eq(url.searchParams.get('token'), TOKEN)) return { u: 'token', n: 'API token', r: 'admin', via: 'token' };
+  return null;
 }
+export const authed = (req, url) => whoami(req, url);
 
 export function checkLogin(user, pass) {
   return PASS && eq(user || '', USER) && eq(pass || '', PASS);
 }
 
-export function sessionCookie() {
-  return `mb_sess=${mintSession()}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${TTL / 1000}`;
+export function sessionCookie(user, ttl = TTL) {
+  return `mb_sess=${mintSession(user, ttl)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(ttl / 1000)}`;
+}
+export const clearSessionCookie = () => 'mb_sess=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0';
+
+// Secrets kept at rest (e.g. the SSO client secret) are encrypted with a key derived from SESSION_SECRET.
+const atRestKey = () => crypto.createHash('sha256').update('meetbot-at-rest:' + SECRET).digest();
+export function encrypt(text) {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', atRestKey(), iv);
+  const enc = Buffer.concat([c.update(String(text), 'utf8'), c.final()]);
+  return 'v1.' + Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64url');
+}
+export function decrypt(blob) {
+  if (!blob) return '';
+  const b = Buffer.from(String(blob).replace(/^v1\./, ''), 'base64url');
+  const d = crypto.createDecipheriv('aes-256-gcm', atRestKey(), b.subarray(0, 12));
+  d.setAuthTag(b.subarray(12, 28));
+  return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
 }
 
 export function json(res, code, body) {
@@ -65,8 +88,9 @@ export async function readJson(req) {
   try { return JSON.parse(b.toString()); } catch { throw Object.assign(new Error('invalid JSON'), { code: 400 }); }
 }
 
-export function loginPage(base, title) {
+export function loginPage(base, title, { ssoBase = base } = {}) {
   // Self-contained (static files need a session): same tokens as shared/ui.css.
+  // With single sign-on on (ssoBase/api/sso/info), the SSO button leads and the .env admin login folds away.
   return `<!doctype html><html lang="en"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#06070a"><title>${title} · sign in</title><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cdefs%3E%3ClinearGradient id=%27g%27 x1=%270%27 y1=%270%27 x2=%271%27 y2=%271%27%3E%3Cstop offset=%270%27 stop-color=%27%23a9b4ff%27/%3E%3Cstop offset=%271%27 stop-color=%27%235145d6%27/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%2732%27 height=%2732%27 rx=%279%27 fill=%27url(%23g)%27/%3E%3Cpath d=%27M8 14v4M12 10v12M16 13v6M20 8v16M24 14v4%27 stroke=%27white%27 stroke-width=%272.2%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap">
@@ -96,13 +120,25 @@ p#e{margin:0;min-height:1.3em;color:#ff9a9a;font-size:13px;text-align:center}
 @keyframes sp{to{transform:rotate(360deg)}}
 @keyframes shake{20%{transform:translateX(-8px)}40%{transform:translateX(7px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
 @media (prefers-reduced-motion:reduce){*{animation-duration:1ms!important;transition-duration:1ms!important}}
+.sso{display:none;gap:10px}.has-sso .sso{display:grid}.has-sso .pw{display:none}.has-sso.show-pw .pw{display:grid}
+a.ssob{height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;font-weight:600;color:#fff;border:1px solid rgba(160,172,255,.5);background:linear-gradient(180deg,#98a5ff,#6f7dff 55%,#6372f2);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 10px 26px -10px rgba(111,125,255,.8)}
+a.ssob:focus-visible,.alt:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.alt{background:none;border:0;box-shadow:none;height:auto;margin:2px auto 0;padding:4px;color:var(--fg3);font-size:12.5px;font-weight:500;cursor:pointer}.alt:hover{color:var(--fg2);box-shadow:none}
+.has-sso.show-pw .alt{display:none}
+.pw{display:grid;gap:12px}
 </style>
 <div class="bez" id="bz"><form onsubmit="event.preventDefault();var b=this.querySelector('button');b.disabled=true;b.classList.add('busy');e.textContent='';fetch('${base}/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})}).then(r=>{if(r.ok)return location.reload();e.textContent='Wrong user or password';bz.classList.remove('shake');void bz.offsetWidth;bz.classList.add('shake');p.select()}).catch(()=>{e.textContent='Could not reach the server'}).finally(()=>{b.disabled=false;b.classList.remove('busy')})">
 <div class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 6v12M12 9v6M16 4v16M20 10v4"/></svg></div>
 <h1>${title}</h1><div class="sub">Sign in to your meeting bot</div>
-<label>User<input id=u autocomplete=username autofocus required></label>
+<div class="sso"><a class="ssob" id="ssob" href="#">Continue with single sign-on</a><button type="button" class="alt" onclick="bz.classList.add('show-pw');u.focus()">Sign in with the admin account</button></div>
+<div class="pw"><label>User<input id=u autocomplete=username autofocus required></label>
 <label>Password<input id=p type=password autocomplete=current-password required></label>
-<button><span class="spin"></span>Sign in</button><p id=e role=alert></p></form></div></html>`;
+<button><span class="spin"></span>Sign in</button></div><p id=e role=alert></p></form></div>
+<script>(function(){var q=new URLSearchParams(location.search);if(q.get('sso_error'))e.textContent=q.get('sso_error');
+fetch('${ssoBase}/api/sso/info').then(function(r){return r.ok?r.json():{}}).then(function(i){if(!i.enabled)return;
+ssob.textContent='Continue with '+(i.label||'single sign-on');var n=location.pathname+location.hash;
+ssob.href='${ssoBase}/api/sso/start?next='+encodeURIComponent(n);bz.classList.add('has-sso');u.removeAttribute('required');p.removeAttribute('required');
+u.removeAttribute('autofocus');ssob.focus();document.querySelector('.pw button').onclick=function(){u.required=p.required=true}}).catch(function(){})})()</script></html>`;
 }
 
 // ── MCP (Streamable HTTP, JSON-only) ────────────────────────────────────────────────────────────
