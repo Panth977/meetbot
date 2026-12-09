@@ -8,7 +8,7 @@
 <title>Meeting · Rooms</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap">
-<link rel="stylesheet" href="ui.css?v=1796290000">
+<link rel="stylesheet" href="ui.css?v=1796850000">
 <style>
   body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
   main { flex: 1; min-height: 0; display: grid; grid-template-columns: 330px minmax(0, 1fr); gap: 20px; padding: 4px 20px 0; }
@@ -51,7 +51,7 @@
   /* devices */
   .sect-h { display: flex; align-items: center; gap: 10px; padding: 0 4px 10px; }
   .sect-h .btn { margin-left: auto; }
-  .devs { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
+  .devs { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
   .dev { padding: 14px; display: grid; gap: 12px; position: relative; transition: border-color var(--d2), box-shadow var(--d2), transform var(--d2) var(--ease); }
   .dev:hover { border-color: var(--line-2); }
   .dev.on { border-color: var(--ok-line); }
@@ -70,7 +70,12 @@
   .meter { height: 6px; border-radius: 99px; background: rgba(0,0,0,.35); border: 1px solid var(--line); overflow: hidden; }
   .meter i { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, #5ee0a0, #8d9bff 70%, #ff8fc0); transition: transform 280ms var(--ease-out); border-radius: inherit; }
   .dev .dacts { display: flex; gap: 6px; }
-  .dev .dacts .btn:first-child { flex: 1; }
+  .dev .dacts .go { flex: 1; }
+  .dev .dh > div { min-width: 0; flex: 1; }
+  button.cap { cursor: pointer; font: inherit; font-size: 11.5px; font-weight: 500; transition: border-color var(--d2), color var(--d2), background var(--d2), transform var(--d1) var(--ease); }
+  button.cap:active { transform: scale(.96); }
+  button.cap.pick { color: #d4d9ff; background: var(--acc-soft); border-color: var(--acc-ring); }
+  button.cap:not(.pick) { opacity: .7; text-decoration: line-through; text-decoration-color: var(--fg-4); }
   .adddev { display: grid; place-items: center; align-content: center; gap: 8px; min-height: 168px; border: 1px dashed var(--line-3); border-radius: var(--r-lg); color: var(--fg-3); cursor: pointer; background: none; font: inherit; transition: border-color var(--d2), color var(--d2), background var(--d2), transform var(--d1) var(--ease); }
   .adddev:hover { border-color: var(--acc); color: var(--fg); background: var(--acc-soft); }
   .adddev:active { transform: scale(.985); }
@@ -116,7 +121,7 @@
   .imp .bar { height: 4px; border-radius: 9px; background: var(--s2); overflow: hidden; margin-top: 4px; } .imp .bar i { display: block; height: 100%; background: var(--acc); transition: width 200ms; }
   .driveRow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
   .driveRow .field { flex: 1; min-width: 220px; }
-  .sw { position: relative; width: 34px; height: 20px; border-radius: 99px; background: var(--s2); border: 1px solid var(--line-2); cursor: pointer; flex: none; transition: background var(--d2), border-color var(--d2); }
+  .sw-unused { position: relative; width: 34px; height: 20px; border-radius: 99px; background: var(--s2); border: 1px solid var(--line-2); cursor: pointer; flex: none; transition: background var(--d2), border-color var(--d2); }
   .sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 99px; background: var(--fg-3); transition: transform var(--d2) var(--ease), background var(--d2); }
   .sw.on { background: var(--ok-soft); border-color: var(--ok-line); } .sw.on::after { transform: translateX(14px); background: var(--ok); }
   .dev.off { opacity: .62; }
@@ -143,8 +148,8 @@
   </aside>
   <section id="detail"></section>
 </main>
-<script src="ui.js?v=1796290000"></script>
-<script src="qrcode.js?v=1796290000"></script>
+<script src="ui.js?v=1796850000"></script>
+<script src="qrcode.js?v=1796850000"></script>
 <script>
 const { icon, esc } = UI;
 const $ = (s, el = document) => el.querySelector(s);
@@ -224,7 +229,7 @@ function draw(r, animate) {
       <div class="grow" style="min-width:0"><h1 id="rname" title="Rename">${esc(r.name)}</h1>
         <div class="meta"><span>${r.devices.length} device${r.devices.length === 1 ? '' : 's'}</span><span class="sep"></span><span>${r.devices.filter((d) => d.online).length} online</span><span class="sep"></span><span>${r.sessions.length} ${P ? 'day' : 'session'}${r.sessions.length === 1 ? '' : 's'}</span>
         ${live ? `<span class="chip sm ok live"><span class="dot"></span>${P ? 'Recording today' : 'Recording'}</span>` : ''}</div></div>
-      <div class="acts">${P ? '' : live ? `<button class="btn danger lg" id="stop">${icon('stop')}Stop session</button>` : `<button class="btn primary lg" id="start"${r.devices.length ? '' : ' disabled title="Add a device first"'}>${icon('play')}Start session</button>`}
+      <div class="acts">${P ? (r.devices.length ? (r.devices.some((d) => d.enabled) ? `<button class="btn danger lg" id="allOff">${icon('stop')}Stop all</button>` : `<button class="btn primary lg" id="allOn">${icon('play')}Start all</button>`) : '') : live ? `<button class="btn danger lg" id="stop">${icon('stop')}Stop session</button>` : `<button class="btn primary lg" id="start"${r.devices.length ? '' : ' disabled title="Add a device first"'}>${icon('play')}Start session</button>`}
         <button class="btn icon lg ghost" id="del" aria-label="Delete ${W.one}" title="Delete ${W.one}">${icon('trash')}</button></div>
     </div>
     <div class="stack">
@@ -258,14 +263,15 @@ function draw(r, animate) {
   patch(r);
 }
 
+// A device card: what it sends (tap a chip to choose), and one clear Start / Stop (the device's on switch).
 const devCard = (d) => `<div class="card dev ${d.online ? 'on' : ''} ${d.enabled ? '' : 'off'}" data-dev="${d.id}">
-  <div class="dh"><span class="dic">${icon(devIcon(d))}</span><div style="min-width:0;flex:1"><div class="dn ellipsis">${esc(d.name)}</div><div class="ds" data-k="seen">${d.online ? 'online' : d.last_seen ? 'seen ' + UI.ago(d.last_seen) : 'never connected'}</div></div>
-    <span class="chip sm ${d.online ? 'ok' : ''}" data-k="dot"><span class="dot"></span>${d.online ? 'Online' : 'Offline'}</span>
-    <button class="sw ${d.enabled ? 'on' : ''}" data-a="en" role="switch" aria-checked="${d.enabled}" title="${d.enabled ? 'On: sends when asked. Click to switch off' : 'Off: sends nothing. Click to switch on'}" aria-label="Device on"></button></div>
-  <div class="caps">${['audio', 'cam', 'screen'].filter((k) => d.caps[k]).map((k) => `<span class="cap want" data-cap="${k}">${icon(capIcon[k], 'i12')}${capName[k]}</span>`).join('') || '<span class="hint">sends nothing — commands only</span>'}</div>
+  <div class="dh"><span class="dic">${icon(devIcon(d))}</span><div><div class="dn ellipsis">${esc(d.name)}</div><div class="ds ellipsis" data-k="seen">${d.online ? 'online' : d.last_seen ? 'seen ' + UI.ago(d.last_seen) : 'never connected'}</div></div>
+    <span class="chip sm ${d.online ? 'ok' : ''}" data-k="dot"><span class="dot"></span>${d.online ? 'Online' : 'Offline'}</span></div>
+  <div class="caps" role="group" aria-label="What to record">${['audio', 'cam', 'screen'].map((k) => `<button type="button" class="cap ${d.caps[k] ? 'pick' : ''}" data-cap="${k}" aria-pressed="${!!d.caps[k]}" title="${d.caps[k] ? 'Recording ' : 'Not recording '}${capName[k].toLowerCase()} · tap to change">${icon(capIcon[k], 'i12')}${capName[k]}</button>`).join('')}</div>
   <div class="meter" title="Input level"><i data-k="lvl"></i></div>
-  <div class="ds" data-k="noise" style="min-height:16px"></div>
-  <div class="dacts"><button class="btn sm" data-a="qr">${icon('qr', 'i14')}QR &amp; token</button><button class="btn sm icon" data-a="cmd" title="Send a command" aria-label="Send a command">${icon('send', 'i14')}</button><button class="btn sm icon" data-a="edit" title="Edit" aria-label="Edit device">${icon('edit', 'i14')}</button></div>
+  <div class="ds ellipsis" data-k="noise" style="min-height:16px"></div>
+  <div class="dacts"><button class="btn sm go ${d.enabled ? 'danger' : 'primary'}" data-a="en">${d.enabled ? `${icon('stop', 'i14')}${KIND === 'person' ? 'Stop recording' : 'Switch off'}` : `${icon('play', 'i14')}${KIND === 'person' ? 'Start recording' : 'Switch on'}`}</button>
+    <button class="btn sm icon" data-a="qr" title="QR code &amp; token" aria-label="QR code and token">${icon('qr', 'i14')}</button><button class="btn sm icon" data-a="cmd" title="Send a command" aria-label="Send a command">${icon('send', 'i14')}</button><button class="btn sm icon" data-a="edit" title="Edit" aria-label="Edit device">${icon('edit', 'i14')}</button></div>
 </div>`;
 
 function sessRow(s) {
@@ -315,9 +321,9 @@ function patch(r) {
     const el = document.querySelector(`.dev[data-dev="${d.id}"]`); if (!el) continue;
     el.classList.toggle('on', d.online);
     el.querySelector('[data-k="lvl"]').style.transform = `scaleX(${d.online ? Math.min(1, Math.sqrt(d.level || 0) * 1.4) : 0})`;
-    el.querySelector('[data-k="seen"]').textContent = d.online ? (Object.values(d.streaming || {}).some(Boolean) ? 'sending' : 'online · waiting') : d.last_seen ? 'seen ' + UI.ago(d.last_seen) : 'never connected';
+    el.querySelector('[data-k="seen"]').textContent = !d.enabled ? 'stopped · sends nothing' : d.online ? (Object.values(d.streaming || {}).some(Boolean) ? 'recording' : 'on · waiting for the device') : d.last_seen ? 'on · device offline, seen ' + UI.ago(d.last_seen) : 'on · never connected (scan its QR)';
     const dot = el.querySelector('[data-k="dot"]'); dot.className = `chip sm ${d.online ? 'ok' : ''}`; dot.innerHTML = `<span class="dot"></span>${d.online ? 'Online' : 'Offline'}`;
-    for (const c of el.querySelectorAll('[data-cap]')) c.classList.toggle('live', !!(r.live && d.streaming?.[c.dataset.cap]));
+    for (const c of el.querySelectorAll('[data-cap]')) c.classList.toggle('live', !!(d.online && d.caps[c.dataset.cap] && d.streaming?.[c.dataset.cap]));
     const nz = el.querySelector('[data-k="noise"]');
     if (nz) nz.innerHTML = d.noise ? `<span style="color:${{ noisy: 'var(--bad)', fair: 'var(--warn)', clean: 'var(--ok)' }[d.noise.verdict]}">●</span> ${{ noisy: 'Noisy room or far mic', fair: 'Some background noise', clean: 'Clean sound' }[d.noise.verdict]} · speech ${d.noise.snr_db} dB over the noise` : '';
   }
@@ -345,6 +351,8 @@ function bind(r) {
   if ($('#stop')) $('#stop').onclick = async () => { if (!(await UI.confirm('Stop the session?', { text: 'Devices stop sending. The recording is put together in the background; the transcript keeps finishing.', okText: 'Stop', danger: true }))) return; UI.busy($('#stop'), async () => { try { await api(`rooms/${r.id}/stop`, { method: 'POST' }); UI.ok('Stopped — making the recording'); await refresh(); } catch (e) { UI.err(e); } }); };
   $('#del').onclick = async () => { if (!(await UI.confirm(`Delete ${r.name}?`, { text: W.del, okText: 'Delete', danger: true }))) return; try { await api('rooms/' + r.id, { method: 'DELETE' }); UI.ok(W.One + ' deleted'); sel = null; room = null; history.replaceState(null, '', '#'); document.body.classList.remove('has-sel'); await loadRooms(); } catch (e) { UI.err(e); } };
   $('#addDev').onclick = () => deviceForm(r);
+  for (const [id, on] of [['#allOn', true], ['#allOff', false]]) if ($(id)) $(id).onclick = () => UI.busy($(id), async () => {
+    try { await Promise.all(r.devices.map((d) => api('devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ enabled: on }) }))); UI.ok(on ? 'Every device records while its page is open' : 'Every device stopped'); await refresh(); } catch (e) { UI.err(e); } });
   $('#files').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) uploadFiles(r, fs); };
   const dz = $('#drop');
   dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('over'); }; dz.ondragleave = () => dz.classList.remove('over');
@@ -361,7 +369,12 @@ function bind(r) {
     el.querySelector('[data-a="qr"]').onclick = () => qr(d);
     el.querySelector('[data-a="edit"]').onclick = () => deviceForm(r, d);
     el.querySelector('[data-a="cmd"]').onclick = () => commandForm(d);
-    el.querySelector('[data-a="en"]').onclick = async () => { try { await api('devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ enabled: !d.enabled }) }); UI.ok(d.enabled ? `${d.name} switched off` : `${d.name} switched on`); refresh(); } catch (e) { UI.err(e); } };
+    const en = el.querySelector('[data-a="en"]');
+    en.onclick = () => UI.busy(en, async () => { try { await api('devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ enabled: !d.enabled }) }); UI.ok(d.enabled ? `${d.name} stopped` : KIND === 'person' ? `${d.name} records whenever its page is open` : `${d.name} switched on`); await refresh(); } catch (e) { UI.err(e); } });
+    for (const c of el.querySelectorAll('[data-cap]')) c.onclick = async () => {
+      const caps = { ...d.caps, [c.dataset.cap]: !d.caps[c.dataset.cap] };
+      try { await api('devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ caps }) }); UI.ok(`${capName[c.dataset.cap]} ${caps[c.dataset.cap] ? 'recorded' : 'not recorded'} on ${d.name}`); await refresh(); } catch (e) { UI.err(e); }
+    };
   }
 }
 

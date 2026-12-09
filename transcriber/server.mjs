@@ -394,7 +394,7 @@ const mcpTools = [
 const STATIC = path.join(path.dirname(new URL(import.meta.url).pathname), 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.wav': 'audio/wav', '.js': 'text/javascript', '.css': 'text/css' };
 function sendFile(res, f, type) {
-  res.writeHead(200, { 'content-type': type, 'content-length': fs.statSync(f).size, 'cache-control': type.startsWith('text/html') ? 'no-cache' : 'private, max-age=3600' });
+  res.writeHead(200, { 'content-type': type, 'content-length': fs.statSync(f).size, 'cache-control': /^text\/(html|javascript|css)|manifest/.test(type) ? 'private, no-cache' : 'private, max-age=3600' });
   fs.createReadStream(f).pipe(res);
 }
 

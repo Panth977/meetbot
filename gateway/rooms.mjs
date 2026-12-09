@@ -26,6 +26,7 @@
 //   POST /api/dev/audio?session=&rate=&t=                         the same, one chunk per request
 //   POST /api/dev/media?session=&track=cam|screen|av|audio&seg=&seq=&t0=   body = next MediaRecorder chunk
 //   POST /api/dev/media/end?session=&track=&seg=                 a media segment is finished
+//   POST /api/dev/enable {on, caps?}                              the device switches itself on / off (Start / Stop on the device)
 //   POST /api/dev/ack {seq, result}                               a command was carried out
 //   GET  /api/dev/blob/<name>                                     files commands point at (speech audio)
 //   POST /api/dev/upload?uid=&seq=&last=1&name=&mime=&t0=&last_modified=   a recorded file, in chunks (≤ 64 MB each,
@@ -122,7 +123,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   function publicDevice(d) {
     const r = R(d.id);
     let info = {}; try { info = JSON.parse(d.info || '{}'); } catch {}
-    return { id: d.id, room_id: d.room_id, name: d.name, caps: caps(d), enabled: enabled(d), online: online(d), last_seen: d.last_seen, level: r.level, streaming: r.streaming, info, created_at: d.created_at, noise: noiseOf(r) };
+    return { id: d.id, room_id: d.room_id, name: d.name, caps: caps(d), enabled: enabled(d), online: online(d), last_seen: d.last_seen, level: r.level, streaming: r.streaming, info, created_at: d.created_at, noise: r.streaming?.audio && online(d) ? noiseOf(r) : null };
   }
   function publicSession(c) {
     if (!c) return null;
@@ -345,7 +346,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       .map((x) => ({ seq: x.seq, type: x.type, ...JSON.parse(x.body || '{}'), created_at: x.created_at }));
     return {
       type: 'state', server_time: Date.now(),
-      device: { id: d.id, name: d.name, caps: c },
+      device: { id: d.id, name: d.name, caps: c, enabled: on },
       room: r ? { id: r.id, name: r.name, kind: r.kind || 'room' } : null,
       // a person's devices send whenever they are switched on, into the day's session
       session: person ? (on ? { id: `day-${today}`, day: today, started_at: dayStart(today), started_by: 'day' } : null) : s ? { id: s.id, started_at: s.joined_at || s.created_at, started_by: s.started_by } : null,
@@ -974,6 +975,8 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       if (verb === 'media' && req.method === 'POST') return send(res, 200, mediaIn(d, url, await body(req))), true;
       if (verb === 'media/end' && req.method === 'POST') return send(res, 200, mediaEnd(d, url)), true;
       if (verb === 'upload' && req.method === 'POST') { seen(d); return send(res, 200, await uploadChunk(req, url, { r: needRoom(d.room_id), d })), true; }
+      // the device switches itself on / off (and may say what to send): {on, caps?}
+      if (verb === 'enable' && req.method === 'POST') { const b = await jsonBody(req); updateDevice(d.id, { enabled: !!b.on, ...(b.caps ? { caps: b.caps } : {}) }); return send(res, 200, stateFor(needDev(d.id))), true; }
       const bl = verb.match(/^blob\/([a-f0-9]{16}\.wav)$/);
       if (bl && req.method === 'GET') {
         const f = path.join(BLOBS, bl[1]);

@@ -540,10 +540,10 @@ function sendFile(req, res, file, type) {
     res.writeHead(206, { 'content-type': type, 'content-range': `bytes ${start}-${end}/${st.size}`, 'accept-ranges': 'bytes', 'content-length': end - start + 1 });
     return fs.createReadStream(file, { start, end }).pipe(res);
   }
-  res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'accept-ranges': 'bytes', 'cache-control': type.startsWith('text/html') ? 'no-cache' : 'private, max-age=3600' });
+  res.writeHead(200, { 'content-type': type, 'content-length': st.size, 'accept-ranges': 'bytes', 'cache-control': /^text\/(html|javascript|css)|manifest/.test(type) ? 'private, no-cache' : 'private, max-age=3600' });
   fs.createReadStream(file).pipe(res);
 }
-const MIME = { '.mp4': 'video/mp4', '.wav': 'audio/wav', '.json': 'application/json', '.jsonl': 'application/x-ndjson', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const MIME = { '.mp4': 'video/mp4', '.wav': 'audio/wav', '.json': 'application/json', '.jsonl': 'application/x-ndjson', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');

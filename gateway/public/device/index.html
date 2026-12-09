@@ -5,7 +5,13 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#06070a">
 <meta name="referrer" content="no-referrer">
-<title>Room device</title>
+<title>Recorder</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <!--
   MeetBot · example room device.
   A phone, tablet or laptop browser becomes a device of a room or a person: it sends its microphone (raw PCM over a websocket),
@@ -71,7 +77,8 @@
 </head>
 <body>
 <div class="wrap">
-  <div class="row"><div class="grow"><h2 id="roomName">Room device</h2><h1 id="devName">Not connected</h1></div><span class="chip" id="conn"><span class="dot"></span>offline</span></div>
+  <div class="row"><div class="grow"><h2 id="roomName">Recorder</h2><h1 id="devName">Not connected</h1></div><span class="chip" id="conn"><span class="dot"></span>offline</span></div>
+  <button class="btn primary hide" id="install">Install on this phone</button>
 
   <section class="card" id="setup">
     <div style="display:grid;gap:12px">
@@ -95,6 +102,8 @@
     <button class="btn big" id="arm">Allow mic &amp; camera</button>
     <button class="btn primary big hide" id="start">Start session</button>
     <button class="btn danger big hide" id="stop">Stop session</button>
+    <button class="btn primary big hide" id="recOn">● Start recording</button>
+    <button class="btn danger big hide" id="recOff">■ Stop recording</button>
     <button class="btn big hide" id="share">Share this screen</button>
     <div class="row"><select class="field" id="facing" style="height:36px;font-family:inherit" aria-label="Camera"><option value="user">Front camera</option><option value="environment">Back camera</option></select></div>
     <video id="preview" playsinline muted autoplay></video>
@@ -173,20 +182,48 @@ async function pollLoop() {   // for networks that block websockets
 function onState(s) {
   st = s;
   $('#devName').textContent = s.device.name; $('#roomName').textContent = (s.room?.kind === 'person' ? 'worn by ' : '') + (s.room?.name || 'no room'); document.title = `${s.device.name} · ${s.room?.name || ''}`;
-  for (const k of ['audio', 'cam', 'screen']) { const el = $('#t-' + k); el.classList.toggle('want', !!s.device.caps[k]); el.classList.toggle('off', !s.device.caps[k]); el.querySelector('input').disabled = !s.device.caps[k]; }
+  const isPerson = s.room?.kind === 'person';
+  for (const k of ['audio', 'cam', 'screen']) {
+    const el = $('#t-' + k), inp = el.querySelector('input');
+    // a person's phone chooses what it records (saved on the server); a room device follows the room's setup
+    if (isPerson) { inp.disabled = k === 'screen' && !navigator.mediaDevices?.getDisplayMedia; inp.checked = !!s.device.caps[k]; el.classList.toggle('want', !!s.device.caps[k]); el.classList.toggle('off', false); }
+    else { el.classList.toggle('want', !!s.device.caps[k]); el.classList.toggle('off', !s.device.caps[k]); inp.disabled = !s.device.caps[k]; }
+  }
   $('#facing').parentElement.classList.toggle('hide', !s.device.caps.cam);
   const live = !!s.session;
   const person = s.room?.kind === 'person';
   $('#state').className = 'chip ' + (live ? 'ok live' : ''); $('#state').innerHTML = `<span class="dot"></span>${person ? (live ? 'on · sending today' : 'switched off') : live ? 'session live' : s.enabled === false ? 'switched off' : 'no session'}`;
   $('#by').textContent = live ? 'started by ' + String(s.session.started_by || '').replace(/^device:/, '') : '';
   $('#start').classList.toggle('hide', live || person); $('#stop').classList.toggle('hide', !live || person);
+  $('#recOn').classList.toggle('hide', !person || s.enabled); $('#recOff').classList.toggle('hide', !person || !s.enabled);
+  if (person && s.enabled && !recSince) recSince = now(); if (!s.enabled) recSince = 0;
   $('#hint').textContent = person ? 'Once allowed, this page sends while it is switched on (in the People tab) and open. With no network, use Record offline below.' : 'Once allowed, this page follows the room: when anyone starts a session it sends what the room asks for, and stops when the session ends. Keep it open.';
   $('#arm').classList.toggle('hide', !needsArm());
   for (const c of s.commands || []) runCommand(c);
   sync();
 }
 const needsArm = () => st && ((st.device.caps.audio && !armed.audio) || (st.device.caps.cam && !armed.cam));
-setInterval(() => { $('#clock').textContent = st?.session ? fmt(now() - st.session.started_at) : '—'; }, 500);
+let recSince = 0;
+setInterval(() => { $('#clock').textContent = st?.room?.kind === 'person' ? (recSince && (audio || cam || scr) ? fmt(now() - recSince) : st?.enabled ? 'ready' : 'stopped') : st?.session ? fmt(now() - st.session.started_at) : '—'; }, 500);
+// ── a person's phone: Start / Stop recording (switches this device on / off) and choose what to record ──
+const pickedCaps = () => ({ audio: $('#t-audio input').checked, cam: $('#t-cam input').checked, screen: $('#t-screen input').checked });
+$('#recOn').onclick = async () => {
+  $('#recOn').disabled = true;
+  try {
+    const c = pickedCaps(); if (!c.audio && !c.cam && !c.screen) { c.audio = true; $('#t-audio input').checked = true; }
+    st = { ...st, device: { ...st.device, caps: c } };
+    if (needsArm()) await arm();
+    recSince = now(); onState(await api('enable', { method: 'POST', body: JSON.stringify({ on: true, caps: c }) })); log('recording started');
+  } catch (e) { log('start: ' + e.message); alert('Could not start: ' + e.message + (navigator.onLine ? '' : ' — no network: use Record offline below.')); }
+  $('#recOn').disabled = false;
+};
+$('#recOff').onclick = async () => { $('#recOff').disabled = true; try { onState(await api('enable', { method: 'POST', body: JSON.stringify({ on: false }) })); log('recording stopped'); } catch (e) { log('stop: ' + e.message); } $('#recOff').disabled = false; };
+// ── installable (PWA): open it from the home screen any time ─────────────────────────────────────
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => log('offline app: ' + e.message));
+let installEvt = null;
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; $('#install').classList.remove('hide'); });
+$('#install').onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; $('#install').classList.add('hide'); };
+addEventListener('appinstalled', () => { $('#install').classList.add('hide'); log('installed — open "Recorder" from the home screen'); });
 const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
 
 // ── start / stop the room's session (any device may) ─────────────────────────────────────────────
@@ -207,7 +244,15 @@ async function arm() {
 }
 $('#arm').onclick = arm;
 $('#facing').onchange = async () => { if (!camStream) return; const was = !!cam; stopCam(); camStream.getTracks().forEach((t) => t.stop()); camStream = null; armed.cam = false; await arm(); if (was) sync(); };
-for (const k of ['audio', 'cam', 'screen']) $('#t-' + k + ' input').onchange = sync;
+for (const k of ['audio', 'cam', 'screen']) $('#t-' + k + ' input').onchange = async () => {
+  if (st?.room?.kind === 'person') {
+    const c = pickedCaps();
+    st = { ...st, device: { ...st.device, caps: c } };
+    if (needsArm()) await arm();
+    try { onState(await api('enable', { method: 'POST', body: JSON.stringify({ on: !!st.enabled, caps: c }) })); } catch (e) { log('save: ' + e.message); }
+  }
+  sync();
+};
 async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
 addEventListener('visibilitychange', () => { if (!document.hidden && micStream) keepAwake(); });
 

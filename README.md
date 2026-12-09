@@ -197,6 +197,10 @@ folder** (share it with the bot account; new audio / video files are imported ev
   "Upload"); the session's recording is rebuilt once nothing new has come in for 90 s, and re-uploaded to Drive.
 - The example device page has **Record offline, sync later**: it records into the browser (IndexedDB) and uploads
   when it is online again.
+- The device page is an installable app (**Recorder**: manifest + service worker; Chrome › *Install app* or the
+  page's own *Install* button). It opens without network, so it can record offline. On a person's phone it has a
+  big **Start / Stop recording** and the Mic / Camera / Screen choice; the web app has the same per device (tap a
+  chip to choose what it records, *Start all* / *Stop all* on a person). Devices can do it too: `POST /api/dev/enable {on, caps}`.
 
 Upload in pieces (edge proxies cap one request near 100 MB): `POST …/upload?uid=<file id>&seq=0,1,2…&last=1&name=&mime=&t0=&last_modified=`
 with the bytes as the body (≤ 64 MB per piece). The same `uid` again resumes, or returns the finished import.
@@ -220,6 +224,7 @@ CORS is open, so a device page may live anywhere.
 | ack | `POST /api/dev/ack {seq, result}` | a command was carried out |
 | blob | `GET /api/dev/blob/<name>.wav` | files commands point at (speech) |
 | upload | `POST /api/dev/upload?uid=&seq=&last=1&name=&mime=&t0=` | a file recorded earlier, in pieces (see above) |
+| on / off | `POST /api/dev/enable {on, caps?}` | the device starts / stops itself and may say what to send |
 
 Use the device clock offset from `server_time` (e.g. `server_time - (sent + received) / 2`) for `t0` / `t`.
 Send audio one way per device (raw PCM *or* an `av` / `audio` track), not both.
