@@ -476,6 +476,8 @@ const mcpTools = [
   { name: 'list_calendar', description: "bot@'s calendar (anyone can invite the bot): events with status pending / approved / declined and the call they produced. from/to are ISO dates; default: today ± 7 days.",
     inputSchema: S({ from: { type: 'string' }, to: { type: 'string' } }),
     run: (a) => cal.list(a.from ? Date.parse(a.from) : Date.now() - 7 * 86400_000, a.to ? Date.parse(a.to) : Date.now() + 7 * 86400_000) },
+  { name: 'follow_calendar', description: "Follow someone's Google Calendar (they must first share it with the bot account, \"See all event details\"): their meetings show up without inviting the bot. mode auto = join every meeting with a link they haven't declined; ask = wait for approval.",
+    inputSchema: S({ id: { type: 'string', description: 'calendar id = the account email' }, mode: { type: 'string', enum: ['auto', 'ask'] } }, ['id']), run: (a) => cal.follow(a.id, a.mode) },
   { name: 'decide_meeting', description: 'Approve or decline a calendar meeting for the bot; scope "series" applies to every instance of a recurring meeting. Approved meetings are joined automatically at start time.',
     inputSchema: S({ event_id: { type: 'string' }, decision: { type: 'string', enum: ['approved', 'declined', 'pending'] }, scope: { type: 'string', enum: ['one', 'series'] } }, ['event_id', 'decision']),
     run: (a) => cal.decide(a.event_id, a.decision, a.scope) },
@@ -508,7 +510,9 @@ const mcpTools = [
     inputSchema: S({ call_id: { type: 'string' } }, ['call_id']), run: (a) => leave(a.call_id) },
   { name: 'list_rooms', description: 'Physical meeting rooms with their devices (mics, cameras, screens): online state, what each is sending, and the live session if any.',
     inputSchema: S({}), run: () => rooms_.list() },
-  { name: 'get_room', description: 'One room: devices and its sessions (newest first). A session id is a call id: get_transcript / get_frame / meeting view work on it.',
+  { name: 'list_people', description: 'People with devices they wear or carry (mic, camera, GoPro): one session per person per day, recordings made offline are uploaded into the day they were recorded on.',
+    inputSchema: S({}), run: () => rooms_.list('person') },
+  { name: 'get_room', description: 'One room or person (room_… / person_…): devices, sessions and recent uploads (newest first). A session id is a call id: get_transcript / get_frame / meeting view work on it.',
     inputSchema: S({ room_id: { type: 'string' } }, ['room_id']), run: (a) => rooms_.get(a.room_id) },
   { name: 'start_room_session', description: "Start recording a meeting in a room: every device of the room starts sending what it is set up for (audio / camera / screen). Returns the session (call id). Idempotent while one is live.",
     inputSchema: S({ room_id: { type: 'string' } }, ['room_id']), run: (a) => rooms_.start(a.room_id, 'agent') },
@@ -574,10 +578,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/mcp') return handleMcp(req, res, {
       name: 'meetbot-calls', version: VERSION, tools: mcpTools,
-      instructions: 'MeetBot sends a bot into online meetings (Meet, Teams, Zoom). join_call with a link, then speak / send_chat / show_image / share_screen while it is in the call, and leave_call. Rooms: physical meeting rooms whose devices record a meeting (list_rooms, start_room_session, stop_room_session, send_device_command); a room session is a call like any other. Recordings and per-speaker audio are archived on the server; transcripts come from the separate meetbot-transcript server.',
+      instructions: 'MeetBot sends a bot into online meetings (Meet, Teams, Zoom). join_call with a link, then speak / send_chat / show_image / share_screen while it is in the call, and leave_call. Rooms: physical meeting rooms whose devices record a meeting (list_rooms, start_room_session, stop_room_session, send_device_command); a room session is a call like any other. People: devices a person wears (list_people, get_room), one session per day. Recordings and per-speaker audio are archived on the server; transcripts come from the separate meetbot-transcript server.',
     });
     if (p === '/api/join' && req.method === 'POST') return json(res, 200, await join(await readJson(req)));
-    if (p.startsWith('/api/rooms') || p.startsWith('/api/devices/')) { const r = await rooms_.appHttp(req, url, readJson); if (r !== undefined) return json(res, 200, r); }
+    if (p.startsWith('/api/rooms') || p.startsWith('/api/people') || p.startsWith('/api/devices/')) { const r = await rooms_.appHttp(req, url, readJson); if (r !== undefined) return json(res, 200, r); }
     if (p === '/api/calendar' && req.method === 'GET') {
       await Promise.race([cal.fresh(), new Promise((r) => setTimeout(r, 4000))]);
       const from = Date.parse(url.searchParams.get('from') || '') || Date.now() - 7 * 86400_000;
@@ -590,6 +594,12 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { status: cal.status(), events: [...cal.list(from, to), ...manual].sort((a, b) => a.start_ms - b.start_ms) });
     }
     if (p === '/api/calendar/sync' && req.method === 'POST') { await cal.sync(); return json(res, 200, cal.status()); }
+    // calendars shared with bot@ that the bot follows: POST {id, mode: auto|ask}, PATCH /:id {mode}, DELETE /:id
+    if (p === '/api/calendar/sources' && req.method === 'GET') return json(res, 200, cal.sources());
+    if (p === '/api/calendar/sources' && req.method === 'POST') { const b = await readJson(req); return json(res, 200, await cal.follow(b.id, b.mode)); }
+    { const sm = p.match(/^\/api\/calendar\/sources\/([^/]+)$/);
+      if (sm && req.method === 'PATCH') return json(res, 200, cal.setMode(decodeURIComponent(sm[1]), (await readJson(req)).mode));
+      if (sm && req.method === 'DELETE') return json(res, 200, cal.unfollow(decodeURIComponent(sm[1]))); }
     { const cm = p.match(/^\/api\/calendar\/([^/]+)\/decision$/);
       if (cm && req.method === 'POST') { const b = await readJson(req); return json(res, 200, await cal.decide(decodeURIComponent(cm[1]), b.decision, b.scope)); } }
     if (p === '/api/calls' && req.method === 'GET') return json(res, 200, q.list.all(Math.min(+url.searchParams.get('limit') || 50, 500)).map(publicCall));
@@ -615,7 +625,8 @@ const server = http.createServer(async (req, res) => {
     }
     // admin GUI
     if (req.method === 'GET') {
-      const f = path.join(STATIC, p === '/' ? 'calendar.html' : path.normalize(p));
+      // People is the Rooms page in person mode (same engine, same file)
+      const f = path.join(STATIC, p === '/' ? 'calendar.html' : p === '/people.html' ? 'rooms.html' : path.normalize(p));
       if (f.startsWith(STATIC) && fs.existsSync(f) && fs.statSync(f).isFile()) return sendFile(req, res, f, MIME[path.extname(f)] || 'application/octet-stream');
     }
     json(res, 404, { error: 'not found' });

@@ -16,8 +16,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const EMPTY_MS = Number(process.env.TRIM_EMPTY_S || 10) * 1000;
-const PAD_MS = Number(process.env.TRIM_PAD_S || 2) * 1000;
+export const EMPTY_MS = Number(process.env.TRIM_EMPTY_S || 10) * 1000;
+export const PAD_MS = Number(process.env.TRIM_PAD_S || 2) * 1000;
 const IGNORE = (process.env.TRIM_IGNORE_NAMES || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
 
 const readJsonl = (f) => { try { return fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch { return []; } };

@@ -135,6 +135,7 @@
 
   @media (max-width: 1180px) { .legend { display: none; } }
   @media (max-width: 760px) {
+    #follow span { display: none; }
     main { padding: 0 10px 10px; gap: 10px; }
     .cal-title h1 { font-size: 19px; } .cal-title span { display: none; }
     .cal-bar { gap: 8px; }
@@ -168,6 +169,7 @@
     <div class="seg" id="viewSeg" role="tablist" aria-label="View">
       <button data-v="day" role="tab">Day</button><button data-v="week" role="tab" class="on">Week</button><button data-v="past" role="tab">Past</button>
     </div>
+    <button class="btn sm" id="follow" title="Follow your own calendars: their meetings show up without inviting the bot"><i data-icon="users" class="i14"></i><span>Follow calendars</span></button>
     <button class="btn icon" id="sync" aria-label="Sync calendar now" title="Read bot@'s calendar now"><i data-icon="refresh"></i></button>
   </div>
   <div class="wrap-cal bezel"><div class="core" id="core"><div id="cal"></div><div id="past"></div></div></div>
@@ -330,7 +332,7 @@ function openEvent(id, keep) {
   const resp = { accepted: ['ok', 'Going'], declined: ['bad', 'Declined'], tentative: ['warn', 'Maybe'], needsAction: ['', 'Invited'] };
   const core = $('#sideCore');
   core.innerHTML = `
-    <div class="sh-top"><div class="grow">${badge(k)}${e.recurring ? `<span class="chip">${icon('repeat', 'i12')}Recurring</span>` : ''}${e.manual ? `<span class="chip">${icon('bot', 'i12')}Started by hand</span>` : ''}</div>
+    <div class="sh-top"><div class="grow">${badge(k)}${e.source ? `<span class="chip" title="From a followed calendar: ${esc(e.source)}">${icon('users', 'i12')}${esc(e.source_name || e.source)}</span>` : ''}${e.recurring ? `<span class="chip">${icon('repeat', 'i12')}Recurring</span>` : ''}${e.manual ? `<span class="chip">${icon('bot', 'i12')}Started by hand</span>` : ''}</div>
       <button class="btn icon ghost sm" id="close" aria-label="Close details"><i data-icon="x"></i></button></div>
     <div><h2>${esc(e.title)}</h2></div>
     <div class="facts">
@@ -419,6 +421,45 @@ function step(n) {
 $('#prev').onclick = () => step(-1);
 $('#next').onclick = () => step(1);
 $('#today').onclick = () => { const t = startOfDay(new Date()), cur = view === 'day' ? dayAt : weekStart; slide = t < cur ? 'slide-prev' : t > addDays(cur, view === 'day' ? 1 : 7) ? 'slide-next' : ''; weekStart = monday(t); dayAt = t; firstLoad = true; load(); };
+// ── followed calendars ───────────────────────────────────────────────────────────────────────────
+function modal(html) {
+  const s = document.createElement('div'); s.className = 'scrim';
+  const d = document.createElement('div'); d.className = 'dialog bezel'; d.style.width = 'min(560px, calc(100vw - 24px))'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true');
+  d.innerHTML = `<div class="core">${html}</div>`;
+  const close = () => { s.classList.add('out'); d.classList.add('out'); setTimeout(() => { s.remove(); d.remove(); }, 220); removeEventListener('keydown', key, true); };
+  const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  s.onclick = close; addEventListener('keydown', key, true);
+  document.body.append(s, d);
+  return { el: d, close };
+}
+async function followDialog() {
+  let src = [];
+  try { src = await api('calendar/sources'); } catch (e) { return UI.err(e); }
+  const bot = (await api(`calendar?from=${new Date().toISOString()}&to=${new Date().toISOString()}`).catch(() => ({})))?.status?.bot || 'the bot account';
+  const m = modal(`<h3>Follow calendars</h3>
+    <p>The bot reads calendars you share with it, so your meetings show up here without inviting it. First, in Google Calendar as that account: <b>Settings › your calendar › Share with specific people › add <span class="mono">${esc(bot)}</span> · See all event details</b>. Work accounts may only allow free/busy outside the company; then the meeting links are hidden and the bot can't join.</p>
+    <div id="srcs" style="display:grid;gap:6px;margin:10px 0"></div>
+    <form class="row" id="addSrc" style="gap:8px;flex-wrap:wrap" autocomplete="off"><input class="field grow" name="cal" placeholder="you@gmail.com or you@work.com" aria-label="Calendar (account email)" required style="min-width:200px">
+      <div class="seg" id="newMode"><button type="button" data-v="auto" class="on">Auto-join</button><button type="button" data-v="ask">Ask me</button></div>
+      <button class="btn primary">Follow</button></form>
+    <div class="hint" style="margin-top:8px">Auto-join: the bot joins every meeting with a link that you haven't declined. Ask me: they wait in the calendar for your approval. Meetings not on any calendar (an ad-hoc link) still need Live calls › Join.</div>
+    <div class="acts" style="margin-top:14px"><button class="btn" data-a="x">Done</button></div>`);
+  let mode = 'auto';
+  UI.bindSeg(m.el.querySelector('#newMode'), (b) => { mode = b.dataset.v; });
+  const draw = () => {
+    m.el.querySelector('#srcs').innerHTML = src.map((x) => `<div class="item" style="display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:8px 10px">
+      <div style="min-width:0"><div class="ellipsis" style="font-weight:600">${esc(x.name || x.id)}</div><div class="hint ellipsis">${esc(x.id)}${x.error ? ` · <span style="color:var(--bad)">${esc(x.error)}</span>` : x.last_sync ? ' · synced ' + UI.ago(x.last_sync) : ''}</div></div>
+      <div class="seg sm" data-src="${esc(x.id)}"><button type="button" data-v="auto" class="${x.mode === 'auto' ? 'on' : ''}">Auto</button><button type="button" data-v="ask" class="${x.mode === 'ask' ? 'on' : ''}">Ask</button></div>
+      <button class="btn icon sm ghost" data-rm="${esc(x.id)}" aria-label="Stop following" title="Stop following">${icon('x', 'i14')}</button></div>`).join('') || '<div class="hint">No calendars followed yet.</div>';
+    for (const sg of m.el.querySelectorAll('[data-src]')) UI.bindSeg(sg, (b) => { api(`calendar/sources/${encodeURIComponent(sg.dataset.src)}`, { method: 'PATCH', body: JSON.stringify({ mode: b.dataset.v }) }).then((x) => { src = x; UI.ok(b.dataset.v === 'auto' ? 'The bot joins these meetings' : 'These meetings wait for you'); load(); }).catch(UI.err); });
+    for (const b of m.el.querySelectorAll('[data-rm]')) b.onclick = async () => { try { src = await api(`calendar/sources/${encodeURIComponent(b.dataset.rm)}`, { method: 'DELETE' }); draw(); load(); UI.ok('Stopped following'); } catch (e) { UI.err(e); } };
+  };
+  draw();
+  const f = m.el.querySelector('#addSrc');
+  f.onsubmit = (e) => { e.preventDefault(); UI.busy(f.querySelector('.btn.primary'), async () => { try { src = await api('calendar/sources', { method: 'POST', body: JSON.stringify({ id: f.cal.value.trim(), mode }) }); f.cal.value = ''; draw(); load(); UI.ok('Following — its meetings are in the calendar now'); } catch (er) { UI.err(er); } }); };
+  m.el.querySelector('[data-a="x"]').onclick = m.close;
+}
+$('#follow').onclick = followDialog;
 $('#sync').onclick = async () => {
   const b = $('#sync'); b.disabled = true; b.querySelector('svg').classList.add('spinning');
   try { await api('calendar/sync', { method: 'POST' }); await load(); UI.ok('Calendar synced'); } catch (e) { UI.err('Sync failed: ' + e.message); }

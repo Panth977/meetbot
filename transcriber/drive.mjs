@@ -62,7 +62,10 @@ export function driveArchive({ db, ARCHIVE, one, all, exec, transcriptText, md, 
     if (!fid) { fid = await folderId(`${when} · ${(call.title || m.title || m.platform || 'meeting').replace(/[/\\]/g, '-')} (${m.id})`, rootId); kv(`folder:${m.id}`, fid); }
     let n = 0;
     const rec = path.join(dir, 'recording.mp4');
-    if (fs.existsSync(rec) && !one("SELECT 1 FROM drive_files WHERE meeting_id = ? AND name = 'recording.mp4'", m.id)) n += await upload(m.id, fid, 'recording.mp4', fs.readFileSync(rec), 'video/mp4');
+    // the recording once, and again when it was rebuilt (a room / person session that got an upload later)
+    const up = one("SELECT at FROM drive_files WHERE meeting_id = ? AND name = 'recording.mp4'", m.id);
+    if (fs.existsSync(rec) && (!up || fs.statSync(rec).mtimeMs > up.at)) n += await upload(m.id, fid, 'recording.mp4', fs.readFileSync(rec), 'video/mp4');
+    if (fs.existsSync(path.join(dir, 'trim.json'))) n += await upload(m.id, fid, 'trim.json', fs.readFileSync(path.join(dir, 'trim.json')), 'application/json');
     n += await upload(m.id, fid, 'transcript.md', Buffer.from(transcriptText(m.id, 'md')), 'text/markdown');
     n += await upload(m.id, fid, 'transcript.json', Buffer.from(JSON.stringify(transcriptText(m.id, 'json'), null, 2)), 'application/json');
     n += await upload(m.id, fid, 'notes.md', Buffer.from(md.notes.get(m.id).markdown || ''), 'text/markdown');

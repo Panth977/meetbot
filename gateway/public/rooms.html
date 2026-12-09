@@ -106,6 +106,20 @@
   .cmdlog { max-height: 180px; overflow: auto; display: grid; gap: 2px; margin-top: 8px; }
   .cmdlog div { display: flex; gap: 8px; font-size: 12px; color: var(--fg-2); padding: 4px 6px; border-radius: 8px; }
   .cmdlog div:hover { background: var(--s1); }
+  /* uploads */
+  .drop { display: grid; place-items: center; gap: 6px; padding: 22px 16px; border: 1px dashed var(--line-3); border-radius: var(--r-lg); color: var(--fg-3); text-align: center; cursor: pointer; transition: border-color var(--d2), background var(--d2), color var(--d2); }
+  .drop:hover, .drop.over { border-color: var(--acc); background: var(--acc-soft); color: var(--fg); }
+  .drop input { display: none; }
+  .imps { display: grid; gap: 2px; margin-top: 10px; }
+  .imp { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 10px; font-size: 13px; }
+  .imp:hover { background: var(--s1); }
+  .imp .bar { height: 4px; border-radius: 9px; background: var(--s2); overflow: hidden; margin-top: 4px; } .imp .bar i { display: block; height: 100%; background: var(--acc); transition: width 200ms; }
+  .driveRow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .driveRow .field { flex: 1; min-width: 220px; }
+  .sw { position: relative; width: 34px; height: 20px; border-radius: 99px; background: var(--s2); border: 1px solid var(--line-2); cursor: pointer; flex: none; transition: background var(--d2), border-color var(--d2); }
+  .sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 99px; background: var(--fg-3); transition: transform var(--d2) var(--ease), background var(--d2); }
+  .sw.on { background: var(--ok-soft); border-color: var(--ok-line); } .sw.on::after { transform: translateX(14px); background: var(--ok); }
+  .dev.off { opacity: .62; }
   @media (max-width: 1100px) { main { grid-template-columns: 290px minmax(0,1fr); } }
   @media (max-width: 760px) {
     body { height: auto; overflow: visible; }
@@ -124,7 +138,7 @@
 <body>
 <main>
   <aside class="rail">
-    <div class="rail-h"><span class="eyebrow">Rooms</span><span class="count" id="nrooms"></span><button class="btn sm" id="newRoom"><i data-icon="plus" class="i14"></i>New room</button></div>
+    <div class="rail-h"><span class="eyebrow" id="railName">Rooms</span><span class="count" id="nrooms"></span><button class="btn sm" id="newRoom"><i data-icon="plus" class="i14"></i><span id="newLabel">New room</span></button></div>
     <div id="rooms"></div>
   </aside>
   <section id="detail"></section>
@@ -135,8 +149,14 @@
 const { icon, esc } = UI;
 const $ = (s, el = document) => el.querySelector(s);
 let sel = new URLSearchParams(location.hash.slice(1)).get('r'), rooms = [], room = null, drawn = false, feedSeen = new Set();
+// One page, two modes: rooms (rooms.html) and people (people.html) share the engine and this page.
+const KIND = /people\.html$/.test(location.pathname) ? 'person' : 'room';
+const W = KIND === 'person'
+  ? { api: 'people', one: 'person', One: 'Person', many: 'People', icon: 'user', ph: 'Panth, Zeel, Field team…', all: 'All people', del: 'Their devices stop working (their QR codes die). Past days stay in Transcripts.' }
+  : { api: 'rooms', one: 'room', One: 'Room', many: 'Rooms', icon: 'room', ph: 'Board room, Cabin 2, Lab…', all: 'All rooms', del: 'Its devices stop working (their QR codes die). Past sessions stay in Transcripts.' };
+document.title = 'Meeting · ' + W.many; $('#railName').textContent = W.many; $('#newLabel').textContent = 'New ' + W.one;
 
-UI.shell({ active: 'rooms', root: '' });
+UI.shell({ active: KIND === 'person' ? 'people' : 'rooms', root: '' });
 UI.hydrate();
 
 async function api(path, opt = {}) {
@@ -153,15 +173,16 @@ const devIcon = (d) => d.caps.screen ? 'monitor' : d.caps.cam ? 'camera' : d.cap
 // ── rooms list ────────────────────────────────────────────────────────────────────────────────────
 $('#rooms').innerHTML = [...Array(3)].map(() => `<div class="item room"><div class="skel" style="width:38px;height:38px;border-radius:12px"></div><div style="display:grid;gap:7px"><div class="skel line" style="width:55%"></div><div class="skel line" style="width:35%;height:8px"></div></div><span></span></div>`).join('');
 async function loadRooms() {
-  try { rooms = await api('rooms'); } catch (e) { if (!drawn) $('#rooms').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't load rooms</h4><p>${esc(e.message)}</p></div>`; return; }
+  try { rooms = await api(W.api); } catch (e) { if (!drawn) $('#rooms').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't load ${W.many.toLowerCase()}</h4><p>${esc(e.message)}</p></div>`; return; }
   $('#nrooms').textContent = rooms.length || '';
   $('#rooms').innerHTML = rooms.map((r) => { const on = r.devices.filter((d) => d.online).length;
     return `<div class="item room ${r.id === sel ? 'sel' : ''}" data-id="${r.id}" role="button" tabindex="0" aria-label="${esc(r.name)}${r.live ? ', recording' : ''}">
-      <span class="rtile ${r.live ? 'live' : ''}">${icon(r.live ? 'live' : 'room')}</span>
+      <span class="rtile ${r.live ? 'live' : ''}">${icon(r.live ? 'live' : W.icon)}</span>
       <div style="min-width:0"><div class="rt ellipsis">${esc(r.name)}</div>
-        <div class="rs"><span class="dots">${r.devices.map((d) => `<i class="${d.online ? 'on' : ''}" title="${esc(d.name)}"></i>`).join('')}</span>${r.devices.length ? `${on}/${r.devices.length} online` : 'no devices yet'}${r.session_count ? ` · ${r.session_count} session${r.session_count > 1 ? 's' : ''}` : ''}</div></div>
-      ${r.live ? `<span class="chip sm ok live"><span class="dot"></span>${clock(Date.now() - r.live.started_at)}</span>` : ''}</div>`; }).join('')
-    || `<div class="empty"><div class="em-ic">${icon('room')}</div><h4>No rooms yet</h4><p>Make one for each meeting room, then add its microphones, cameras and screens.</p><button class="btn primary" id="firstRoom">${icon('plus')}New room</button></div>`;
+        <div class="rs"><span class="dots">${r.devices.map((d) => `<i class="${d.online ? 'on' : ''}" title="${esc(d.name)}"></i>`).join('')}</span>${r.devices.length ? `${on}/${r.devices.length} online` : 'no devices yet'}${r.session_count ? ` · ${r.session_count} ${KIND === 'person' ? 'day' : 'session'}${r.session_count > 1 ? 's' : ''}` : ''}</div></div>
+      ${r.live ? `<span class="chip sm ok live"><span class="dot"></span>${KIND === 'person' ? 'today' : clock(Date.now() - r.live.started_at)}</span>` : ''}</div>`; }).join('')
+    || (KIND === 'person' ? `<div class="empty"><div class="em-ic">${icon('user')}</div><h4>No people yet</h4><p>Add someone, then the devices they wear or carry: a mic, a camera, a GoPro, a phone.</p><button class="btn primary" id="firstRoom">${icon('plus')}New person</button></div>`
+      : `<div class="empty"><div class="em-ic">${icon('room')}</div><h4>No rooms yet</h4><p>Make one for each meeting room, then add its microphones, cameras and screens.</p><button class="btn primary" id="firstRoom">${icon('plus')}New room</button></div>`);
   if (!drawn) UI.stagger($('#rooms'));
   drawn = true;
   for (const el of document.querySelectorAll('.room[data-id]')) { el.onclick = () => open(el.dataset.id); el.onkeydown = (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), open(el.dataset.id)); }
@@ -170,12 +191,14 @@ async function loadRooms() {
   if (!rooms.length) $('#detail').innerHTML = emptyDetail();
 }
 async function newRoom() {
-  const name = await UI.ask('New room', { placeholder: 'Board room, Cabin 2, Lab…', okText: 'Create' });
+  const name = await UI.ask('New ' + W.one, { placeholder: W.ph, okText: 'Create' });
   if (!name) return;
-  try { const r = await api('rooms', { method: 'POST', body: JSON.stringify({ name }) }); UI.ok(`${r.name} created`); await loadRooms(); open(r.id); } catch (e) { UI.err(e); }
+  try { const r = await api(W.api, { method: 'POST', body: JSON.stringify({ name }) }); UI.ok(`${r.name} created`); await loadRooms(); open(r.id); } catch (e) { UI.err(e); }
 }
 $('#newRoom').onclick = newRoom;
-const emptyDetail = () => `<div class="empty" style="min-height:60vh"><div class="em-ic">${icon('room', 'i20')}</div><h4>Record meetings in a real room</h4><p>A room has devices — microphones, cameras, a screen. Start a session here or from any device; the others join in, and the meeting gets a transcript, notes and a recording like any call.</p></div>`;
+const emptyDetail = () => KIND === 'person'
+  ? `<div class="empty" style="min-height:60vh"><div class="em-ic">${icon('user', 'i20')}</div><h4>Record what a person hears and sees</h4><p>A person has devices — a mic, a camera, a GoPro, a phone. Devices that are switched on send whenever they hear something; recordings made offline are uploaded (from the device, here, or a Drive folder) into the day they were recorded on. One session per day.</p></div>`
+  : `<div class="empty" style="min-height:60vh"><div class="em-ic">${icon('room', 'i20')}</div><h4>Record meetings in a real room</h4><p>A room has devices — microphones, cameras, a screen. Start a session here or from any device; the others join in, and the meeting gets a transcript, notes and a recording like any call. Recordings made earlier can be uploaded too.</p></div>`;
 
 // ── room detail ───────────────────────────────────────────────────────────────────────────────────
 async function open(id, { quiet } = {}) {
@@ -188,47 +211,57 @@ async function open(id, { quiet } = {}) {
   try { r = await api('rooms/' + id); } catch (e) { $('#detail').innerHTML = `<div class="empty"><div class="em-ic">${icon('alert')}</div><h4>Couldn't open this room</h4><p>${esc(e.message)}</p></div>`; return; }
   if (sel !== id) return;
   const was = room; room = r;
-  if (quiet && was && was.id === r.id && !!was.live === !!r.live && was.devices.map((d) => d.id + d.name + JSON.stringify(d.caps)).join() === r.devices.map((d) => d.id + d.name + JSON.stringify(d.caps)).join() && was.sessions.length === r.sessions.length && JSON.stringify(was.sessions.map((s) => [s.recording, s.composing, s.utterances])) === JSON.stringify(r.sessions.map((s) => [s.recording, s.composing, s.utterances])) && was.mic_mode === r.mic_mode && was.clean === r.clean && was.idle_stop_min === r.idle_stop_min) return patch(r);
+  if (quiet && was && was.id === r.id && !!was.live === !!r.live && was.devices.map((d) => d.id + d.name + d.enabled + JSON.stringify(d.caps)).join() === r.devices.map((d) => d.id + d.name + d.enabled + JSON.stringify(d.caps)).join() && JSON.stringify(was.imports.map((i) => [i.id, i.status])) === JSON.stringify(r.imports.map((i) => [i.id, i.status])) && was.drive_folder === r.drive_folder && was.sessions.length === r.sessions.length && JSON.stringify(was.sessions.map((s) => [s.recording, s.composing, s.utterances])) === JSON.stringify(r.sessions.map((s) => [s.recording, s.composing, s.utterances])) && was.mic_mode === r.mic_mode && was.clean === r.clean && was.idle_stop_min === r.idle_stop_min) return patch(r);
   draw(r, !quiet);
 }
 
 function draw(r, animate) {
   const live = r.live;
-  $('#detail').innerHTML = `<button class="btn sm ghost mback" id="mback">${icon('back', 'i14')}All rooms</button>
+  const P = KIND === 'person';
+  $('#detail').innerHTML = `<button class="btn sm ghost mback" id="mback">${icon('back', 'i14')}${W.all}</button>
     <div class="dhead">
-      <span class="rtile lg ${live ? 'live' : ''}">${icon(live ? 'live' : 'room', 'i20')}</span>
+      <span class="rtile lg ${live ? 'live' : ''}">${icon(live ? 'live' : W.icon, 'i20')}</span>
       <div class="grow" style="min-width:0"><h1 id="rname" title="Rename">${esc(r.name)}</h1>
-        <div class="meta"><span>${r.devices.length} device${r.devices.length === 1 ? '' : 's'}</span><span class="sep"></span><span>${r.devices.filter((d) => d.online).length} online</span><span class="sep"></span><span>${r.sessions.length} session${r.sessions.length === 1 ? '' : 's'}</span>
-        ${live ? `<span class="chip sm ok live"><span class="dot"></span>Recording</span>` : ''}</div></div>
-      <div class="acts">${live ? `<button class="btn danger lg" id="stop">${icon('stop')}Stop session</button>` : `<button class="btn primary lg" id="start"${r.devices.length ? '' : ' disabled title="Add a device first"'}>${icon('play')}Start session</button>`}
-        <button class="btn icon lg ghost" id="del" aria-label="Delete room" title="Delete room">${icon('trash')}</button></div>
+        <div class="meta"><span>${r.devices.length} device${r.devices.length === 1 ? '' : 's'}</span><span class="sep"></span><span>${r.devices.filter((d) => d.online).length} online</span><span class="sep"></span><span>${r.sessions.length} ${P ? 'day' : 'session'}${r.sessions.length === 1 ? '' : 's'}</span>
+        ${live ? `<span class="chip sm ok live"><span class="dot"></span>${P ? 'Recording today' : 'Recording'}</span>` : ''}</div></div>
+      <div class="acts">${P ? '' : live ? `<button class="btn danger lg" id="stop">${icon('stop')}Stop session</button>` : `<button class="btn primary lg" id="start"${r.devices.length ? '' : ' disabled title="Add a device first"'}>${icon('play')}Start session</button>`}
+        <button class="btn icon lg ghost" id="del" aria-label="Delete ${W.one}" title="Delete ${W.one}">${icon('trash')}</button></div>
     </div>
     <div class="stack">
       ${live ? `<section class="bezel liveb"><div class="core">
-        <div class="lh"><span class="chip ok live"><span class="dot"></span>Live</span><span class="clock" id="clock">${clock(Date.now() - live.started_at)}</span><span class="by">started by ${esc(String(live.started_by || 'app').replace(/^device:/, ''))}</span>
+        <div class="lh"><span class="chip ok live"><span class="dot"></span>${P ? 'Today' : 'Live'}</span>${P ? `<span class="by">${live.utterances} line${live.utterances === 1 ? '' : 's'} so far · devices that are on send here</span>` : `<span class="clock" id="clock">${clock(Date.now() - live.started_at)}</span><span class="by">started by ${esc(String(live.started_by || 'app').replace(/^device:/, ''))}</span>`}
           <a class="btn sm" style="margin-left:auto" href="t/meeting.html#m=${live.id}">${icon('external', 'i14')}Meeting view</a></div>
-        <form class="say" id="say" autocomplete="off"><div class="input-icon grow">${icon('speaker')}<input class="field" id="sayText" placeholder="Say something in the room (devices play it)" aria-label="Say in the room"></div><button class="btn"><span class="hide-busy">${icon('send')}</span>Send</button></form>
+        <form class="say" id="say" autocomplete="off"><div class="input-icon grow">${icon('speaker')}<input class="field" id="sayText" placeholder="${P ? 'Say something to them (devices play it)' : 'Say something in the room (devices play it)'}" aria-label="Say through the devices"></div><button class="btn"><span class="hide-busy">${icon('send')}</span>Send</button></form>
         <div><div class="eyebrow" style="margin:0 2px 6px">Heard so far</div><div class="feed" id="feed"><div class="hint" style="padding:6px 8px">Lines appear as people speak.</div></div></div>
       </div></section>` : ''}
       <div><div class="sect-h"><span class="eyebrow">Devices</span><span class="count">${r.devices.length || ''}</span></div>
-        <div class="devs" id="devs">${r.devices.map(devCard).join('')}<button class="adddev" id="addDev"><span class="em-ic">${icon('plus')}</span><span>Add device</span><span class="hint">mic · camera · screen · anything with the API</span></button></div></div>
+        <div class="devs" id="devs">${r.devices.map(devCard).join('')}<button class="adddev" id="addDev"><span class="em-ic">${icon('plus')}</span><span>Add device</span><span class="hint">${P ? 'mic · camera · GoPro · phone · anything with the API' : 'mic · camera · screen · anything with the API'}</span></button></div></div>
+      <section class="card" style="padding:16px">
+        <div class="sect-h" style="padding:0 0 10px"><span class="eyebrow">Recordings made earlier</span><span class="hint" style="margin-left:auto">${P ? 'each goes into the day it was recorded on' : 'each goes into the session of its time (or a new one)'}</span></div>
+        <label class="drop" id="drop"><input type="file" id="files" multiple accept="audio/*,video/*">${icon('upload', 'i20')}<b style="color:var(--fg)">Drop recordings here</b><span class="hint">or click to choose · audio or video · placed by when they were recorded (the file's own time, else when it was last saved)</span></label>
+        <div class="driveRow">${icon('drive', 'i14')}<input class="field" id="driveIn" placeholder="Drive folder link to watch (new files are imported every 5 min)" value="${esc(r.drive_folder ? 'https://drive.google.com/drive/folders/' + r.drive_folder : '')}" aria-label="Drive folder">
+          <button class="btn sm" id="driveSave">${r.drive_folder ? 'Update' : 'Watch'}</button>${r.drive_folder ? `<button class="btn sm ghost" id="driveOff">Stop</button>` : ''}</div>
+        <div class="hint" style="margin-top:6px">${r.drive_folder ? `Watching <b>${esc(r.drive_name || r.drive_folder)}</b>.` : ''} Share the folder with <span class="mono">${esc(r.bot_email || 'the bot account')}</span> (viewer is enough). Devices can upload by themselves: <code>POST api/dev/upload</code>.</div>
+        <div class="imps" id="imps">${impRows(r)}</div>
+      </section>
       <section class="card"><div class="settings">
-        <span class="eyebrow">Room settings</span>
+        <span class="eyebrow">${W.One} settings</span>
         <label>Two mics hear one voice<div class="seg" id="micSeg" role="radiogroup" aria-label="Mic mode"><button type="button" data-v="loudest" class="${r.mic_mode !== 'all' ? 'on' : ''}" role="radio">Keep loudest</button><button type="button" data-v="all" class="${r.mic_mode === 'all' ? 'on' : ''}" role="radio">Keep all</button></div></label>
         <label title="Applied to the recording's sound">Clean-up<div class="seg" id="cleanSeg" role="radiogroup" aria-label="Recording clean-up"><button type="button" data-v="off" class="${r.clean === 'off' ? 'on' : ''}" role="radio">Off</button><button type="button" data-v="noise" class="${(r.clean || 'noise') === 'noise' ? 'on' : ''}" role="radio">Noise</button><button type="button" data-v="noise+echo" class="${r.clean === 'noise+echo' ? 'on' : ''}" role="radio">Noise + echo</button></div></label>
-        <label>Auto-stop after <input class="field sm" id="idle" type="number" min="0" max="240" value="${r.idle_stop_min}"> min silence <span class="hint">(0 = never)</span></label>
+        ${P ? `<span class="hint">One session per day (${esc(r.tz || '')}); finished and put together after midnight.</span>` : `<label>Auto-stop after <input class="field sm" id="idle" type="number" min="0" max="240" value="${r.idle_stop_min}"> min silence <span class="hint">(0 = never)</span></label>`}
       </div></section>
-      <div><div class="sect-h"><span class="eyebrow">Sessions</span><span class="count">${r.sessions.length || ''}</span></div>
-        <div id="sess">${r.sessions.map(sessRow).join('') || `<div class="empty" style="padding:28px"><div class="em-ic">${icon('history')}</div><h4>No sessions yet</h4><p>Start one above, or from any device of this room.</p></div>`}</div></div>
+      <div><div class="sect-h"><span class="eyebrow">${P ? 'Days' : 'Sessions'}</span><span class="count">${r.sessions.length || ''}</span></div>
+        <div id="sess">${r.sessions.map(sessRow).join('') || `<div class="empty" style="padding:28px"><div class="em-ic">${icon('history')}</div><h4>${P ? 'No days yet' : 'No sessions yet'}</h4><p>${P ? 'A day appears when a device sends or a recording is uploaded.' : 'Start one above, or from any device of this room.'}</p></div>`}</div></div>
     </div>`;
   if (animate) { UI.stagger($('#devs')); UI.stagger($('#sess')); }
   bind(r);
   patch(r);
 }
 
-const devCard = (d) => `<div class="card dev ${d.online ? 'on' : ''}" data-dev="${d.id}">
+const devCard = (d) => `<div class="card dev ${d.online ? 'on' : ''} ${d.enabled ? '' : 'off'}" data-dev="${d.id}">
   <div class="dh"><span class="dic">${icon(devIcon(d))}</span><div style="min-width:0;flex:1"><div class="dn ellipsis">${esc(d.name)}</div><div class="ds" data-k="seen">${d.online ? 'online' : d.last_seen ? 'seen ' + UI.ago(d.last_seen) : 'never connected'}</div></div>
-    <span class="chip sm ${d.online ? 'ok' : ''}" data-k="dot"><span class="dot"></span>${d.online ? 'Online' : 'Offline'}</span></div>
+    <span class="chip sm ${d.online ? 'ok' : ''}" data-k="dot"><span class="dot"></span>${d.online ? 'Online' : 'Offline'}</span>
+    <button class="sw ${d.enabled ? 'on' : ''}" data-a="en" role="switch" aria-checked="${d.enabled}" title="${d.enabled ? 'On: sends when asked. Click to switch off' : 'Off: sends nothing. Click to switch on'}" aria-label="Device on"></button></div>
   <div class="caps">${['audio', 'cam', 'screen'].filter((k) => d.caps[k]).map((k) => `<span class="cap want" data-cap="${k}">${icon(capIcon[k], 'i12')}${capName[k]}</span>`).join('') || '<span class="hint">sends nothing — commands only</span>'}</div>
   <div class="meter" title="Input level"><i data-k="lvl"></i></div>
   <div class="ds" data-k="noise" style="min-height:16px"></div>
@@ -248,6 +281,32 @@ function sessRow(s) {
         ${s.live ? '' : s.recording ? `<span class="cap live" style="animation:none">${icon('check', 'i12')}recording</span>` : s.composing ? `<span class="cap"><span class="spin" style="width:10px;height:10px"></span>making video</span>` : ''}</div></div>
     <div class="sa">${s.live || s.composing ? '' : `<button class="btn sm icon ghost" data-recompose="${s.id}" title="Rebuild the recording" aria-label="Rebuild the recording">${icon('refresh', 'i14')}</button>`}<a class="btn sm ${s.live ? '' : 'primary'}" href="t/meeting.html#m=${s.id}">${icon('play', 'i14')}Open</a></div>
   </div>`;
+}
+
+const SRC = { device: 'from device', web: 'uploaded here', drive: 'from Drive' };
+const impRows = (r) => r.imports.map((i) => `<div class="imp"><span class="stile" style="width:28px;height:28px;border-radius:9px">${icon(i.source === 'drive' ? 'drive' : 'upload', 'i14')}</span>
+  <div style="min-width:0"><div class="ellipsis" style="font-weight:500">${esc(i.name)}</div><div class="hint">${SRC[i.source] || i.source}${i.start_ms ? ' · recorded ' + UI.fmt(i.start_ms, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) + ' · ' + (UI.dur(i.end_ms - i.start_ms) || '<1 min') : ''}${i.error ? ` · <span style="color:var(--bad)">${esc(i.error)}</span>` : ''}</div></div>
+  ${i.status === 'done' ? `<a class="btn sm ghost" href="t/meeting.html#m=${i.call_id}">${icon('play', 'i14')}Open</a>` : `<span class="chip sm ${i.status === 'failed' ? 'bad' : ''}">${i.status === 'failed' ? 'failed' : `<span class="spin" style="width:9px;height:9px"></span>${i.status}`}</span>`}</div>`).join('');
+// Big files go up in 8 MB pieces (the edge caps a single request); the same file again is not imported twice.
+async function uploadFiles(r, files) {
+  for (const f of files) {
+    const row = document.createElement('div'); row.className = 'imp';
+    row.innerHTML = `<span class="stile" style="width:28px;height:28px;border-radius:9px">${icon('upload', 'i14')}</span><div style="min-width:0"><div class="ellipsis" style="font-weight:500">${esc(f.name)}</div><div class="bar"><i style="width:0%"></i></div></div><span class="hint">0%</span>`;
+    $('#imps')?.prepend(row);
+    const uid = `${f.name}-${f.size}-${f.lastModified}`.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80), CH = 8 << 20, n = Math.max(1, Math.ceil(f.size / CH));
+    try {
+      for (let i = 0; i < n; i++) {
+        const qs = new URLSearchParams({ uid, seq: i, last: i === n - 1 ? 1 : 0, name: f.name, mime: f.type || '', last_modified: f.lastModified });
+        for (let tries = 0; ; tries++) {
+          try { const x = await api(`${W.api}/${r.id}/upload?${qs}`, { method: 'POST', body: f.slice(i * CH, (i + 1) * CH), headers: { 'content-type': 'application/octet-stream' } }); if (x.duplicate && x.import) i = n; break; }
+          catch (e) { if (tries > 3 || /expected seq|not a recording|too large/.test(e.message)) throw e; await new Promise((res) => setTimeout(res, 1500 * (tries + 1))); }
+        }
+        const pc = Math.round(Math.min(n, i + 1) / n * 100); row.querySelector('.bar i').style.width = pc + '%'; row.lastElementChild.textContent = pc + '%';
+      }
+      UI.ok(`${f.name} uploaded — placing it on the timeline`);
+    } catch (e) { row.lastElementChild.textContent = 'failed'; UI.err(`${f.name}: ${e.message}`); }
+  }
+  refresh();
 }
 
 // live values without redrawing: levels, online state, timer, transcript feed
@@ -281,14 +340,20 @@ async function feed() {
 
 function bind(r) {
   $('#mback').onclick = () => { document.body.classList.remove('has-sel'); sel = null; history.replaceState(null, '', '#'); };
-  $('#rname').onclick = async () => { const n = await UI.ask('Rename room', { value: r.name }); if (!n || n === r.name) return; try { await api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ name: n }) }); UI.ok('Renamed'); refresh(); } catch (e) { UI.err(e); } };
+  $('#rname').onclick = async () => { const n = await UI.ask('Rename ' + W.one, { value: r.name }); if (!n || n === r.name) return; try { await api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ name: n }) }); UI.ok('Renamed'); refresh(); } catch (e) { UI.err(e); } };
   if ($('#start')) $('#start').onclick = () => UI.busy($('#start'), async () => { try { await api(`rooms/${r.id}/start`, { method: 'POST' }); UI.ok('Session started — devices are joining'); await refresh(); } catch (e) { UI.err(e); } });
   if ($('#stop')) $('#stop').onclick = async () => { if (!(await UI.confirm('Stop the session?', { text: 'Devices stop sending. The recording is put together in the background; the transcript keeps finishing.', okText: 'Stop', danger: true }))) return; UI.busy($('#stop'), async () => { try { await api(`rooms/${r.id}/stop`, { method: 'POST' }); UI.ok('Stopped — making the recording'); await refresh(); } catch (e) { UI.err(e); } }); };
-  $('#del').onclick = async () => { if (!(await UI.confirm(`Delete ${r.name}?`, { text: 'Its devices stop working (their QR codes die). Past sessions stay in Transcripts.', okText: 'Delete', danger: true }))) return; try { await api('rooms/' + r.id, { method: 'DELETE' }); UI.ok('Room deleted'); sel = null; room = null; history.replaceState(null, '', '#'); document.body.classList.remove('has-sel'); await loadRooms(); } catch (e) { UI.err(e); } };
+  $('#del').onclick = async () => { if (!(await UI.confirm(`Delete ${r.name}?`, { text: W.del, okText: 'Delete', danger: true }))) return; try { await api('rooms/' + r.id, { method: 'DELETE' }); UI.ok(W.One + ' deleted'); sel = null; room = null; history.replaceState(null, '', '#'); document.body.classList.remove('has-sel'); await loadRooms(); } catch (e) { UI.err(e); } };
   $('#addDev').onclick = () => deviceForm(r);
+  $('#files').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) uploadFiles(r, fs); };
+  const dz = $('#drop');
+  dz.ondragover = (e) => { e.preventDefault(); dz.classList.add('over'); }; dz.ondragleave = () => dz.classList.remove('over');
+  dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove('over'); const fs = [...e.dataTransfer.files].filter((f) => /^(audio|video)\//.test(f.type) || /\.(mp4|mov|m4a|mp3|wav|webm|mkv|ogg|aac|flac|lrv)$/i.test(f.name)); if (fs.length) uploadFiles(r, fs); else UI.err('Drop audio or video files'); };
+  $('#driveSave').onclick = () => UI.busy($('#driveSave'), async () => { try { await api(`${W.api}/${r.id}/drive`, { method: 'POST', body: JSON.stringify({ folder: $('#driveIn').value.trim() }) }); UI.ok('Watching the folder — new recordings are imported every few minutes'); await refresh(); } catch (e) { UI.err(e); } });
+  if ($('#driveOff')) $('#driveOff').onclick = async () => { try { await api(`${W.api}/${r.id}/drive`, { method: 'POST', body: JSON.stringify({ folder: '' }) }); UI.ok('Stopped watching'); await refresh(); } catch (e) { UI.err(e); } };
   UI.bindSeg($('#micSeg'), (b) => { api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ mic_mode: b.dataset.v }) }).then(() => UI.ok(b.dataset.v === 'all' ? 'Every mic is kept' : 'Only the loudest copy is kept')).catch(UI.err); });
   UI.bindSeg($('#cleanSeg'), (b) => { api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ clean: b.dataset.v }) }).then(() => UI.ok({ off: 'Recordings keep the raw sound', noise: 'Background noise is removed from recordings', 'noise+echo': 'Noise and room echo are removed from recordings' }[b.dataset.v])).catch(UI.err); });
-  $('#idle').onchange = () => api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ idle_stop_min: +$('#idle').value }) }).then(() => UI.ok('Saved')).catch(UI.err);
+  if ($('#idle')) $('#idle').onchange = () => api('rooms/' + r.id, { method: 'PATCH', body: JSON.stringify({ idle_stop_min: +$('#idle').value }) }).then(() => UI.ok('Saved')).catch(UI.err);
   if ($('#say')) $('#say').onsubmit = (e) => { e.preventDefault(); const t = $('#sayText').value.trim(); if (!t) return; UI.busy($('#say .btn'), async () => { try { const x = await api(`rooms/${r.id}/commands`, { method: 'POST', body: JSON.stringify({ type: 'speak', text: t, to: 'online' }) }); $('#sayText').value = ''; UI.ok(`Sent to ${x.sent.length} device${x.sent.length === 1 ? '' : 's'}`); } catch (er) { UI.err(er); } }); };
   for (const b of document.querySelectorAll('[data-recompose]')) b.onclick = (e) => { e.stopPropagation(); UI.busy(b, async () => { try { await api(`rooms/sessions/${b.dataset.recompose}/recompose`, { method: 'POST' }); UI.ok('Rebuilding the recording'); await refresh(); } catch (er) { UI.err(er); } }); };
   for (const el of document.querySelectorAll('.dev')) {
@@ -296,6 +361,7 @@ function bind(r) {
     el.querySelector('[data-a="qr"]').onclick = () => qr(d);
     el.querySelector('[data-a="edit"]').onclick = () => deviceForm(r, d);
     el.querySelector('[data-a="cmd"]').onclick = () => commandForm(d);
+    el.querySelector('[data-a="en"]').onclick = async () => { try { await api('devices/' + d.id, { method: 'PATCH', body: JSON.stringify({ enabled: !d.enabled }) }); UI.ok(d.enabled ? `${d.name} switched off` : `${d.name} switched on`); refresh(); } catch (e) { UI.err(e); } };
   }
 }
 

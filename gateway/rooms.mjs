@@ -1,9 +1,16 @@
-// Rooms: meetings recorded by devices in a physical room (microphones, cameras, screens) instead of a bot in an
+// Rooms and People: meetings recorded by devices in a physical room (or worn by a person) (microphones, cameras, screens) instead of a bot in an
 // online call. A room session is a call like any other (platform "room", id call_…): it writes the same archive
 // folder (call.json, participants.json, events.jsonl, audio/<device>/<ms>.wav + utterances.jsonl, recording.mp4),
 // so the transcriber, speakers, meeting view, notes, Drive archive and MCP work on it unchanged.
 //
 //   room      a place: name, mic mode (loudest | all), idle auto-stop
+//   person    the same thing worn by someone (kind "person", id person_…): a microphone, a camera, a GoPro.
+//             A person has one session per day (their day, TZ); devices that are switched on send into it
+//             whenever they have something, and files recorded offline are uploaded into the day they were
+//             recorded on.
+//   upload    a file recorded earlier (historical feed): from a device (POST /api/dev/upload), dropped in the
+//             web app, or picked up from a Drive folder. It is placed on the timeline by its capture time and
+//             goes into the session of that time (a room: the session it overlaps, or a new one; a person: that day).
 //   device    belongs to a room; capabilities audio / cam / screen; its own token (Bearer or ?token=)
 //   session   one room meeting; any device or the web app starts / stops it; every other device of the room
 //             learns it on its next poll (or at once over its websocket) and starts sending what it is asked for
@@ -21,10 +28,15 @@
 //   POST /api/dev/media/end?session=&track=&seg=                 a media segment is finished
 //   POST /api/dev/ack {seq, result}                               a command was carried out
 //   GET  /api/dev/blob/<name>                                     files commands point at (speech audio)
+//   POST /api/dev/upload?uid=&seq=&last=1&name=&mime=&t0=&last_modified=   a recorded file, in chunks (≤ 64 MB each,
+//        in order, seq 0, 1, 2…; last=1 on the final one). t0 = when recording started (ms); else the file's own
+//        creation time, else last_modified − duration. Same uid again = the same file (resumes / is not imported twice).
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { gapi, googleReady, botEmail } from './google.mjs';
+import { EMPTY_MS, PAD_MS } from './trim.mjs';
 
 const RATE = 16000, SIL_MS = 700, MAX_MS = 25000, MIN_MS = 400, RMS_ON = 350;
 const HOLD_MS = 3000;          // an utterance waits this long for overlapping ones from other mics
@@ -34,6 +46,17 @@ const GRACE_MS = 10_000;       // after Stop, devices still deliver their last c
 const TRACKS = new Set(['cam', 'screen', 'av', 'audio']);
 const EXT = (mime) => (/mp4/.test(mime) ? 'mp4' : /ogg/.test(mime) ? 'ogg' : 'webm');
 const id = (p) => `${p}_${crypto.randomBytes(6).toString('hex')}`;
+const SPACE = '(?:room|person)_[a-f0-9]+';
+// A person's day runs in this time zone.
+const TZ = process.env.MEETBOT_TZ || process.env.TZ || 'Asia/Kolkata';
+const dayOf = (ms) => new Date(ms).toLocaleDateString('en-CA', { timeZone: TZ });
+function tzOffset(ms) {
+  const p = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(ms));
+  const g = (t) => +p.find((x) => x.type === t).value;
+  return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - Math.floor(ms / 1000) * 1000;
+}
+const dayStart = (day) => { const u = Date.parse(day + 'T00:00:00Z'); return u - tzOffset(u); };
+const DAY_RE = /^day-(\d{4}-\d{2}-\d{2})$/;
 const err = (code, m) => Object.assign(new Error(m), { code });
 
 export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writeJson, saveMeta, publish, people, tts, log = console.log }) {
@@ -44,6 +67,13 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     CREATE TABLE IF NOT EXISTS commands (seq INTEGER PRIMARY KEY AUTOINCREMENT, device_id TEXT, type TEXT, body TEXT, created_at INTEGER, acked_at INTEGER, result TEXT);`);
   for (const col of ['room_id TEXT', 'started_by TEXT']) { try { db.exec(`ALTER TABLE calls ADD COLUMN ${col}`); } catch {} }
   try { db.exec("ALTER TABLE rooms ADD COLUMN clean TEXT DEFAULT 'noise'"); } catch {}
+  for (const col of ["kind TEXT DEFAULT 'room'", 'drive_folder TEXT', 'drive_name TEXT']) { try { db.exec(`ALTER TABLE rooms ADD COLUMN ${col}`); } catch {} }
+  try { db.exec('ALTER TABLE devices ADD COLUMN enabled INTEGER DEFAULT 1'); } catch {}
+  try { db.exec('ALTER TABLE calls ADD COLUMN day TEXT'); } catch {}
+  db.exec(`CREATE TABLE IF NOT EXISTS imports (id TEXT PRIMARY KEY, room_id TEXT, device_id TEXT, source TEXT, ref TEXT, name TEXT, mime TEXT,
+      status TEXT, error TEXT, call_id TEXT, start_ms INTEGER, end_ms INTEGER, bytes INTEGER, hint TEXT, created_at INTEGER, done_at INTEGER);
+    CREATE UNIQUE INDEX IF NOT EXISTS imports_ref ON imports (source, ref);
+    CREATE INDEX IF NOT EXISTS imports_room ON imports (room_id, created_at);`);
   // recording clean-up per room: off | noise (DeepFilterNet) | noise+echo (WPE dereverberation, then DeepFilterNet)
   const CLEAN = { off: 'none', noise: 'df', 'noise+echo': 'wpe+df' };
   const EMBEDDER = process.env.EMBEDDER_URL || 'http://embedder:8090';
@@ -69,7 +99,10 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
 
   // ── model ─────────────────────────────────────────────────────────────────────────────────────────
   const caps = (d) => { try { return { audio: true, cam: false, screen: false, ...JSON.parse(d.caps || '{}') } } catch { return { audio: true, cam: false, screen: false }; } };
-  const needRoom = (rid) => one('SELECT * FROM rooms WHERE id = ?', rid) || (() => { throw err(404, `no room ${rid}`); })();
+  const needRoom = (rid) => one('SELECT * FROM rooms WHERE id = ?', rid) || (() => { throw err(404, `no room or person ${rid}`); })();
+  const isPerson = (r) => r?.kind === 'person';
+  const kindOfCall = (c) => one('SELECT kind FROM rooms WHERE id = ?', c?.room_id)?.kind || 'room';
+  const enabled = (d) => d.enabled !== 0;
   const needDev = (did) => one('SELECT * FROM devices WHERE id = ?', did) || (() => { throw err(404, `no device ${did}`); })();
   const liveSession = (rid) => one(`SELECT * FROM calls WHERE room_id = ? AND platform = 'room' AND state = 'joined_recording' ORDER BY created_at DESC LIMIT 1`, rid);
 
@@ -89,29 +122,35 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   function publicDevice(d) {
     const r = R(d.id);
     let info = {}; try { info = JSON.parse(d.info || '{}'); } catch {}
-    return { id: d.id, room_id: d.room_id, name: d.name, caps: caps(d), online: online(d), last_seen: d.last_seen, level: r.level, streaming: r.streaming, info, created_at: d.created_at, noise: noiseOf(r) };
+    return { id: d.id, room_id: d.room_id, name: d.name, caps: caps(d), enabled: enabled(d), online: online(d), last_seen: d.last_seen, level: r.level, streaming: r.streaming, info, created_at: d.created_at, noise: noiseOf(r) };
   }
   function publicSession(c) {
     if (!c) return null;
     const tr = all('SELECT device_id, kind, seg, mime, start_ms, end_ms, bytes FROM tracks WHERE call_id = ? ORDER BY start_ms', c.id);
     const lines = (() => { try { return fs.readFileSync(path.join(callDir(c), 'utterances.jsonl'), 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } })();
     const rec = fs.existsSync(path.join(callDir(c), 'recording.mp4'));
-    return { id: c.id, room_id: c.room_id, title: c.title, state: c.state, live: c.state === 'joined_recording', started_at: c.joined_at || c.created_at, ended_at: c.ended_at, started_by: c.started_by, tracks: tr, utterances: lines, recording: rec, composing: composing.has(c.id), folder: c.dir };
+    return { id: c.id, room_id: c.room_id, day: c.day || null, title: c.title, state: c.state, live: c.state === 'joined_recording', started_at: c.joined_at || c.created_at, ended_at: c.ended_at, started_by: c.started_by, tracks: tr, utterances: lines, recording: rec, composing: composing.has(c.id), folder: c.dir };
   }
   function publicRoom(r, { sessions = 0 } = {}) {
     const devs = all('SELECT * FROM devices WHERE room_id = ? ORDER BY created_at', r.id).map(publicDevice);
-    const out = { id: r.id, name: r.name, mic_mode: r.mic_mode, clean: r.clean || 'noise', idle_stop_min: r.idle_stop_min, created_at: r.created_at, devices: devs, live: publicSession(liveSession(r.id)) };
-    if (sessions) out.sessions = all(`SELECT * FROM calls WHERE room_id = ? AND platform = 'room' ORDER BY created_at DESC LIMIT ?`, r.id, sessions).map(publicSession);
+    const out = { id: r.id, kind: r.kind || 'room', name: r.name, mic_mode: r.mic_mode, clean: r.clean || 'noise', idle_stop_min: r.idle_stop_min, created_at: r.created_at, devices: devs, live: publicSession(liveSession(r.id)),
+      drive_folder: r.drive_folder || null, drive_name: r.drive_name || null, bot_email: botEmail || null, tz: TZ };
+    if (sessions) {
+      out.sessions = all(`SELECT * FROM calls WHERE room_id = ? AND platform = 'room' ORDER BY ${isPerson(r) ? 'day DESC, created_at DESC' : 'created_at DESC'} LIMIT ?`, r.id, sessions).map(publicSession);
+      out.imports = all('SELECT id, device_id, source, name, status, error, call_id, start_ms, end_ms, bytes, created_at, done_at FROM imports WHERE room_id = ? ORDER BY created_at DESC LIMIT 30', r.id);
+    }
     else out.session_count = one(`SELECT COUNT(*) AS n FROM calls WHERE room_id = ? AND platform = 'room'`, r.id).n;
     return out;
   }
 
-  const list = () => all('SELECT * FROM rooms ORDER BY created_at').map((r) => publicRoom(r));
+  const list = (kind = 'room') => all("SELECT * FROM rooms WHERE COALESCE(kind, 'room') = ? ORDER BY created_at", kind).map((r) => publicRoom(r));
   const get = (rid) => publicRoom(needRoom(rid), { sessions: 100 });
-  function create({ name }) {
+  function create({ name, kind = 'room' }) {
     if (!name?.trim()) throw err(400, 'name is required');
-    const r = { id: id('room'), name: name.trim().slice(0, 80) };
-    exec('INSERT INTO rooms (id, name, created_at) VALUES (?,?,?)', r.id, r.name, Date.now());
+    kind = kind === 'person' ? 'person' : 'room';
+    const r = { id: id(kind), name: name.trim().slice(0, 80) };
+    // a person: idle auto-stop off (their day ends at midnight), every mic kept (one voice, many devices = loudest still wins)
+    exec('INSERT INTO rooms (id, name, kind, idle_stop_min, created_at) VALUES (?,?,?,?,?)', r.id, r.name, kind, kind === 'person' ? 0 : 10, Date.now());
     return get(r.id);
   }
   function update(rid, b) {
@@ -122,6 +161,21 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     const idle = Number.isFinite(+b.idle_stop_min) && b.idle_stop_min !== null && b.idle_stop_min !== undefined ? Math.max(0, Math.min(240, Math.round(+b.idle_stop_min))) : r.idle_stop_min;
     exec('UPDATE rooms SET name = ?, mic_mode = ?, idle_stop_min = ?, clean = ? WHERE id = ?', name, mode, idle, cl, rid);
     notifyRoom(rid);
+    return get(rid);
+  }
+  // A Drive folder to watch for recordings (shared with the bot's Google account).
+  async function setDrive(rid, folder) {
+    needRoom(rid);
+    if (!folder) { exec('UPDATE rooms SET drive_folder = NULL, drive_name = NULL WHERE id = ?', rid); return get(rid); }
+    const fid = (/folders\/([\w-]{10,})/.exec(folder) || /[?&]id=([\w-]{10,})/.exec(folder) || /^([\w-]{10,})$/.exec(folder.trim()) || [])[1];
+    if (!fid) throw err(400, 'paste a Drive folder link');
+    if (!googleReady()) throw err(409, 'Google is not set up on this server (README › Calendar and Drive)');
+    let f;
+    try { f = await gapi('GET', `https://www.googleapis.com/drive/v3/files/${fid}?fields=id,name,mimeType&supportsAllDrives=true`); }
+    catch (e) { throw err(400, `can't open that folder as ${botEmail}: share it with ${botEmail} (viewer is enough). ${e.message}`.slice(0, 300)); }
+    if (f.mimeType !== 'application/vnd.google-apps.folder') throw err(400, 'that link is a file, not a folder');
+    exec('UPDATE rooms SET drive_folder = ?, drive_name = ? WHERE id = ?', fid, f.name, rid);
+    driveScan().catch(() => {});
     return get(rid);
   }
   function remove(rid) {
@@ -141,7 +195,8 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   function updateDevice(did, b) {
     const d = needDev(did);
     if (b.room_id && b.room_id !== d.room_id) needRoom(b.room_id);
-    exec('UPDATE devices SET name = ?, caps = ?, room_id = ? WHERE id = ?', b.name?.trim() ? b.name.trim().slice(0, 80) : d.name, JSON.stringify(b.caps ? cleanCaps(b.caps) : caps(d)), b.room_id || d.room_id, did);
+    const en = typeof b.enabled === 'boolean' ? (b.enabled ? 1 : 0) : (d.enabled ?? 1);
+    exec('UPDATE devices SET name = ?, caps = ?, room_id = ?, enabled = ? WHERE id = ?', b.name?.trim() ? b.name.trim().slice(0, 80) : d.name, JSON.stringify(b.caps ? cleanCaps(b.caps) : caps(d)), b.room_id || d.room_id, en, did);
     notify(did);
     return publicDevice(needDev(did));
   }
@@ -169,8 +224,43 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   }
 
   // ── sessions ──────────────────────────────────────────────────────────────────────────────────────
+  // A person's session for one day (created on first use). Today's runs live until the day is over; an
+  // earlier day's is created ended (an upload of an old recording) and is rebuilt after new data.
+  function daySession(r, day, by = 'device') {
+    const c = one(`SELECT * FROM calls WHERE room_id = ? AND platform = 'room' AND day = ? ORDER BY created_at LIMIT 1`, r.id, day);
+    if (c) return c;
+    const cid = 'call_' + crypto.randomBytes(6).toString('hex'), now = Date.now(), t0 = dayStart(day), today = day === dayOf(now);
+    const row0 = { id: cid, dir: `${day}-${cid}` };
+    fs.mkdirSync(callDir(row0), { recursive: true });
+    const title = `${r.name} · ${new Date(t0 + 12 * 3600_000).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: TZ })}`;
+    q.insert.run(cid, null, `person:${r.id}`, 'room', r.name, today ? 'joined_recording' : 'ended', now, row0.dir, JSON.stringify({ person: r.id, day }));
+    exec('UPDATE calls SET joined_at = ?, recording_start_ms = ?, title = ?, room_id = ?, started_by = ?, day = ?, ended_at = ? WHERE id = ?', t0, t0, title, r.id, by, day, today ? null : t0 + 86400_000, cid);
+    const row = q.get.get(cid);
+    saveMeta(row);
+    append(row, 'events.jsonl', { type: 'bot.state_change', at: now, data: { new_state: row.state, old_state: 'ready', event_type: 'person_day', by } });
+    publish(cid, 'state', { state: row.state, room_id: r.id, by });
+    log(`person ${r.id}: day ${day} → ${cid}`);
+    if (today) notifyRoom(r.id);
+    return row;
+  }
+  // A room's session that covers [a, b], or a new (already ended) one for an uploaded recording.
+  function roomSessionAt(r, a, b) {
+    const c = one(`SELECT * FROM calls WHERE room_id = ? AND platform = 'room' AND joined_at <= ? AND COALESCE(ended_at, ?) >= ? ORDER BY joined_at DESC LIMIT 1`, r.id, b, Date.now(), a);
+    if (c) return c;
+    const cid = 'call_' + crypto.randomBytes(6).toString('hex');
+    const row0 = { id: cid, dir: `${dayOf(a)}-${cid}` };
+    fs.mkdirSync(callDir(row0), { recursive: true });
+    const title = `${r.name} · ${new Date(a).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: TZ })} (uploaded)`;
+    q.insert.run(cid, null, `room:${r.id}`, 'room', r.name, 'ended', Date.now(), row0.dir, JSON.stringify({ room: r.id, uploaded: true }));
+    exec('UPDATE calls SET joined_at = ?, recording_start_ms = ?, title = ?, room_id = ?, started_by = ?, ended_at = ? WHERE id = ?', a, a, title, r.id, 'upload', b, cid);
+    const row = q.get.get(cid);
+    saveMeta(row);
+    append(row, 'events.jsonl', { type: 'bot.state_change', at: Date.now(), data: { new_state: 'ended', old_state: 'ready', event_type: 'room_upload' } });
+    return row;
+  }
   function start(rid, by = 'app') {
     const r = needRoom(rid);
+    if (isPerson(r)) { const c = daySession(r, dayOf(Date.now()), by); if (c.state !== 'joined_recording') reopen(c); return publicSession(q.get.get(c.id)); }
     const cur = liveSession(rid);
     if (cur) return publicSession(cur);
     const cid = 'call_' + crypto.randomBytes(6).toString('hex');
@@ -187,6 +277,12 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     log(`room ${rid}: session ${cid} started by ${by}`);
     notifyRoom(rid);
     return publicSession(row);
+  }
+  // today's person session that was finished early takes data again
+  function reopen(c) {
+    if (c.day !== dayOf(Date.now())) return;
+    exec(`UPDATE calls SET state = 'joined_recording', ended_at = NULL WHERE id = ?`, c.id);
+    saveMeta(q.get.get(c.id)); notifyRoom(c.room_id);
   }
   function stop(rid, by = 'app') {
     needRoom(rid);
@@ -221,6 +317,16 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     }, 1500);
   }
   function sessionFor(d, sid) {
+    const r = one('SELECT * FROM rooms WHERE id = ?', d.room_id);
+    if (isPerson(r)) {
+      // "day-YYYY-MM-DD" (what the device was told) or a real session id of this person; today by default
+      const m = DAY_RE.exec(sid || '');
+      let c = m || !sid ? null : q.get.get(sid);
+      if (c && c.room_id !== r.id) throw err(404, 'no such session for this person');
+      if (!c) { const day = m?.[1] || dayOf(Date.now()); if (Math.abs(dayStart(day) - Date.now()) > 3 * 86400_000) throw err(409, 'live data only for today; upload older recordings'); c = daySession(r, day); }
+      if (c.state !== 'joined_recording') dirty.set(c.id, Date.now());
+      return c;
+    }
     const c = sid ? q.get.get(sid) : liveSession(d.room_id);
     if (!c || c.room_id !== d.room_id) throw err(404, 'no such session for this room');
     // a session that just ended still takes the devices' last chunks for a few seconds
@@ -231,17 +337,22 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   // ── device state, long poll, websocket push ──────────────────────────────────────────────────────
   function stateFor(d, after = 0) {
     const r = one('SELECT * FROM rooms WHERE id = ?', d.room_id);
-    const s = liveSession(d.room_id);
+    const person = isPerson(r), on = enabled(d);
+    const s = person ? null : liveSession(d.room_id);
     const c = caps(d);
+    const today = dayOf(Date.now());
     const cmds = all('SELECT seq, type, body, created_at FROM commands WHERE device_id = ? AND acked_at IS NULL AND seq > ? AND created_at > ? ORDER BY seq LIMIT 20', d.id, after, Date.now() - 3600_000)
       .map((x) => ({ seq: x.seq, type: x.type, ...JSON.parse(x.body || '{}'), created_at: x.created_at }));
     return {
       type: 'state', server_time: Date.now(),
       device: { id: d.id, name: d.name, caps: c },
-      room: r ? { id: r.id, name: r.name } : null,
-      session: s ? { id: s.id, started_at: s.joined_at || s.created_at, started_by: s.started_by } : null,
-      record: !!s,
-      want: { audio: !!s && c.audio, cam: !!s && c.cam, screen: !!s && c.screen },
+      room: r ? { id: r.id, name: r.name, kind: r.kind || 'room' } : null,
+      // a person's devices send whenever they are switched on, into the day's session
+      session: person ? (on ? { id: `day-${today}`, day: today, started_at: dayStart(today), started_by: 'day' } : null) : s ? { id: s.id, started_at: s.joined_at || s.created_at, started_by: s.started_by } : null,
+      record: person ? on : !!s && on,
+      enabled: on,
+      want: Object.fromEntries(['audio', 'cam', 'screen'].map((k) => [k, (person ? on : !!s && on) && c[k]])),
+      upload: { path: 'api/dev/upload', chunk_bytes: 8 << 20 },
       audio: { rate: RATE, format: 's16le', channels: 1 },
       commands: cmds,
     };
@@ -497,7 +608,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     if (decoders.has(k)) return decoders.get(k);
     const ff = spawn('ffmpeg', ['-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let pos = 0; const base = t.start_ms;
-    ff.stdout.on('data', (pcm) => { try { { const cc = q.get.get(c.id); if (!cc || (cc.state !== 'joined_recording' && Date.now() - (cc.ended_at || 0) > GRACE_MS)) return; } const s = sink(c, d); s.write(pcm, Date.now(), base + (pos / 2 / RATE) * 1000); pos += pcm.length; } catch {} });
+    ff.stdout.on('data', (pcm) => { try { { const cc = q.get.get(c.id); if (!cc || (cc.state !== 'joined_recording' && Date.now() - (cc.ended_at || 0) > GRACE_MS && kindOfCall(cc) !== 'person')) return; } const s = sink(c, d); s.write(pcm, Date.now(), base + (pos / 2 / RATE) * 1000); pos += pcm.length; } catch {} });
     ff.on('error', (e) => log(`decoder ${k}: ${e.message}`));
     ff.stdin.on('error', () => {});
     const h = { write: (b) => ff.stdin.write(b), end: () => ff.stdin.end() };
@@ -508,7 +619,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     const kind = url.searchParams.get('track') || '';
     const seg = (url.searchParams.get('seg') || 'a').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'a';
     const sid = url.searchParams.get('session');
-    const c = sid ? q.get.get(sid) : liveSession(d.room_id);
+    const c = DAY_RE.test(sid || '') ? sessionFor(d, sid) : sid ? q.get.get(sid) : liveSession(d.room_id);
     if (!c || c.room_id !== d.room_id) throw err(404, 'no such session');
     exec('UPDATE tracks SET end_ms = ? WHERE call_id = ? AND device_id = ? AND kind = ? AND seg = ?', Date.now(), c.id, d.id, kind, seg);
     const k = `${c.id}|${d.id}|${kind}|${seg}`;
@@ -548,29 +659,83 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     fs.writeFileSync(out, wavOf(Buffer.concat(parts)));
     return out;
   }
+  // The recording covers only the stretches where something was recorded: video tracks, plus (rooms) mic
+  // data or (people) speech — a person's always-on mic hears a whole day, the recording keeps what was said.
+  // Gaps over EMPTY_MS are left out (PAD_MS kept on each side); trim.json maps the kept pieces to the clock.
+  function islands(c, tr) {
+    const person = kindOfCall(c) === 'person';
+    const sp = tr.filter((t) => ['cam', 'screen', 'av'].includes(t.kind) || (!person && t.kind === 'mic')).map((t) => [t.start_ms, Math.max(t.start_ms, t.end_ms || t.start_ms)]);
+    if (person) { try { for (const l of fs.readFileSync(path.join(callDir(c), 'utterances.jsonl'), 'utf8').split('\n').filter(Boolean)) { const u = JSON.parse(l); sp.push([u.start_ms, u.end_ms]); } } catch {} }
+    sp.sort((a, b) => a[0] - b[0]);
+    const out = [];
+    for (const [a0, b0] of sp) {
+      const a = a0 - PAD_MS, b = b0 + PAD_MS, last = out[out.length - 1];
+      if (last && a - last[1] < EMPTY_MS) last[1] = Math.max(last[1], b); else out.push([a, b]);
+    }
+    // no padding past the first / last thing recorded (it would only add black)
+    const lo = Math.min(...sp.map((x) => x[0])), hi = Math.max(...sp.map((x) => x[1]));
+    return out.map(([a, b]) => [Math.round(Math.max(a, lo)), Math.round(Math.min(b, hi))]).filter(([a, b]) => b > a);
+  }
   async function compose(cid) {
     const c = q.get.get(cid); if (!c) return;
     composing.add(cid);
-    const dir = callDir(c), t0 = c.recording_start_ms || c.joined_at || c.created_at;
-    const D = Math.max(1, ((c.ended_at || Date.now()) - t0) / 1000);
-    const tr = all('SELECT * FROM tracks WHERE call_id = ? AND bytes > 0 ORDER BY start_ms', cid).filter((t) => fs.existsSync(path.join(dir, t.file)));
-    const vids = tr.filter((t) => ['cam', 'screen', 'av'].includes(t.kind));
-    const mics = tr.filter((t) => t.kind === 'mic');
-    const room = one('SELECT mic_mode, clean FROM rooms WHERE id = ?', c.room_id);
-    // audio: in "loudest" mode the mic that won most lines; otherwise every mic
-    let useMics = mics;
-    if ((room?.mic_mode || 'loudest') === 'loudest' && mics.length) {
-      const counts = {}; try { for (const l of fs.readFileSync(path.join(dir, 'utterances.jsonl'), 'utf8').split('\n').filter(Boolean)) { const u = JSON.parse(l); counts[u.participant_uuid] = (counts[u.participant_uuid] || 0) + 1; } } catch {}
-      const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || mics[0].device_id;
-      useMics = mics.filter((m) => m.device_id === best);
-    }
-    // Two passes, then a mux: with the WebM cameras and the raw mics in one filter graph ffmpeg starves the
-    // audio (a 60 s session came out with 12 s of sound).
-    const W = 1280, H = 720, out = path.join(dir, 'recording.mp4'), tmpV = out + '.v.mp4', tmpA = out + '.a.m4a';
+    try {
+      const dir = callDir(c);
+      const tr = all('SELECT * FROM tracks WHERE call_id = ? AND bytes > 0 ORDER BY start_ms', cid).filter((t) => fs.existsSync(path.join(dir, t.file)));
+      const vids = tr.filter((t) => ['cam', 'screen', 'av'].includes(t.kind));
+      const mics = tr.filter((t) => t.kind === 'mic');
+      const room = one('SELECT mic_mode, clean FROM rooms WHERE id = ?', c.room_id);
+      const parts = islands(c, tr);
+      if (!parts.length) { append(c, 'events.jsonl', { type: 'recording_missing', at: Date.now(), error: 'nothing recorded' }); return; }
+      // audio: in "loudest" mode the mic that won most lines; otherwise every mic
+      let useMics = mics;
+      if ((room?.mic_mode || 'loudest') === 'loudest' && mics.length) {
+        const counts = {}; try { for (const l of fs.readFileSync(path.join(dir, 'utterances.jsonl'), 'utf8').split('\n').filter(Boolean)) { const u = JSON.parse(l); counts[u.participant_uuid] = (counts[u.participant_uuid] || 0) + 1; } } catch {}
+        const best = Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || mics[0].device_id;
+        useMics = mics.filter((m) => m.device_id === best);
+      }
+      // clean-up (noise / room echo) through the speech service, once per mic file; on any failure the raw mic is used
+      const mode = CLEAN[room?.clean || 'noise'] || 'none', cleaned = new Map();
+      for (const m of useMics) {
+        const w = parts.some(([a, b]) => m.start_ms < b && (m.end_ms || m.start_ms) > a);
+        if (w && mode !== 'none') cleaned.set(m.file, await cleanMic(path.join(dir, m.file), mode).catch((e) => { log(`clean ${m.file}: ${e.message}`); return null; }));
+      }
+      const dims = {};
+      for (const v of vids) dims[v.device_id + v.kind] ??= await probe(path.join(dir, v.file));
+      const out = path.join(dir, 'recording.mp4'), files = [], segments = [];
+      let at = 0;
+      for (const [i, [a, b]] of parts.entries()) {
+        const f = `${out}.part${i}.mp4`;
+        await composeWindow({ dir, a, b, vids, mics: useMics, cleaned, dims, hasAudio: useMics.length > 0, out: f });
+        files.push(f); segments.push({ from_ms: a, to_ms: b, at: Math.round(at * 1000) / 1000 }); at += (b - a) / 1000;
+      }
+      if (files.length === 1) fs.renameSync(files[0], out + '.tmp.mp4');
+      else {
+        const list = out + '.parts.txt';
+        fs.writeFileSync(list, files.map((f) => `file '${f.replace(/'/g, "'\\''")}'`).join('\n') + '\n');
+        await ff(['-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', out + '.tmp.mp4']);
+        for (const f of [...files, list]) fs.rmSync(f, { force: true });
+      }
+      for (const f of cleaned.values()) if (f) fs.rmSync(f, { force: true });
+      fs.renameSync(out + '.tmp.mp4', out);
+      const t0 = c.recording_start_ms || c.joined_at || c.created_at, span = ((c.ended_at || Date.now()) - t0) / 1000;
+      writeJson(c, 'trim.json', { version: 1, t0, original_s: Math.round(span * 10) / 10, trimmed_s: Math.round(at * 10) / 10, removed_s: Math.max(0, Math.round((span - at) * 10) / 10), empty_s: EMPTY_MS / 1000, pad_s: PAD_MS / 1000, segments, at: Date.now() });
+      const size = fs.statSync(out).size;
+      append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size, tracks: tr.length, pieces: parts.length });
+      publish(cid, 'recording', { bytes: size });
+      log(`room session ${cid}: recording.mp4 ${size} bytes, ${parts.length} piece(s), ${vids.length} video + ${useMics.length} audio tracks`);
+    } finally { composing.delete(cid); }
+  }
+  // One piece [a, b] (wall ms) of the recording: screen big, cameras beside it; mics mixed. Two passes, then a
+  // mux: with the WebM cameras and the raw mics in one filter graph ffmpeg starves the audio.
+  async function composeWindow({ dir, a, b, vids: allV, mics: allM, cleaned, dims, hasAudio, out }) {
+    const D = Math.max(1, (b - a) / 1000);
+    const over = (t) => t.start_ms < b && (t.end_ms || t.start_ms) > a;
+    const vids = allV.filter(over), mics = allM.filter(over);
+    const seek = (t) => Math.max(0, (a - t.start_ms) / 1000), off = (t) => Math.max(0, (t.start_ms - a) / 1000);
+    const W = 1280, H = 720, tmpV = out + '.v.mp4', tmpA = out + '.a.m4a';
     const screens = vids.filter((v) => v.kind === 'screen');
     const camDevs = [...new Set(vids.filter((v) => v.kind !== 'screen').map((v) => v.device_id))];
-    const dims = {};
-    for (const v of vids) dims[v.device_id + v.kind] ??= await probe(path.join(dir, v.file));
     const portrait = camDevs.length && camDevs.every((d) => { const v = vids.find((x) => x.device_id === d && x.kind !== 'screen'); const m = dims[d + v.kind]; return m && m.h > m.w; });
     const box = (v) => {
       if (v.kind === 'screen') return camDevs.length ? { x: 0, y: 79, w: 1000, h: 562 } : { x: 0, y: 0, w: W, h: H };
@@ -584,50 +749,199 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     const vargs = ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x0b0c10:s=${W}x${H}:r=15:d=${D.toFixed(2)}`];
     const fl = []; let n = 1, last = '0:v';
     for (const v of vids) {
-      const off = Math.max(0, (v.start_ms - t0) / 1000);
+      if (seek(v) > 0) vargs.push('-ss', seek(v).toFixed(3));
       vargs.push('-i', path.join(dir, v.file));
-      const b = box(v);
-      fl.push(`[${n}:v]setpts=PTS-STARTPTS+${off.toFixed(3)}/TB,fps=15,scale=${b.w}:${b.h}:force_original_aspect_ratio=decrease,pad=${b.w}:${b.h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0c10[v${n}]`);
-      fl.push(`[${last}][v${n}]overlay=${b.x}:${b.y}:eof_action=pass[o${n}]`);
+      const bx = box(v);
+      fl.push(`[${n}:v]setpts=PTS-STARTPTS+${off(v).toFixed(3)}/TB,fps=15,scale=${bx.w}:${bx.h}:force_original_aspect_ratio=decrease,pad=${bx.w}:${bx.h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0c10[v${n}]`);
+      fl.push(`[${last}][v${n}]overlay=${bx.x}:${bx.y}:eof_action=pass[o${n}]`);
       last = `o${n}`; n++;
     }
     if (fl.length) vargs.push('-filter_complex', fl.join(';'));
     vargs.push('-map', vids.length ? `[${last}]` : '0:v', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28', '-pix_fmt', 'yuv420p', '-t', D.toFixed(2), tmpV);
     await ff(vargs);
-    let hasAudio = false;
-    if (useMics.length) {
+    if (hasAudio) {
+      // every piece gets a sound track (silence when no mic covers it), so the pieces concatenate
       const aargs = ['-loglevel', 'error', '-y'], af = [], aIn = [];
-      // clean-up (noise / room echo) through the speech service; on any failure the raw mic is used
-      const mode = CLEAN[room?.clean || 'noise'] || 'none';
-      const cleaned = [];
-      for (const m of useMics) cleaned.push(mode === 'none' ? null : await cleanMic(path.join(dir, m.file), mode).catch((e) => { log(`clean ${m.file}: ${e.message}`); return null; }));
-      useMics.forEach((m, i) => {
-        if (cleaned[i]) aargs.push('-i', cleaned[i]);
-        else aargs.push('-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', path.join(dir, m.file));
-        const off = Math.max(0, m.start_ms - t0);
-        af.push(`[${i}:a]adelay=${off}|${off}[a${i}]`); aIn.push(`[a${i}]`);
+      mics.forEach((m, i) => {
+        if (seek(m) > 0) aargs.push('-ss', seek(m).toFixed(3));
+        const cl = cleaned.get(m.file);
+        if (cl) aargs.push('-i', cl); else aargs.push('-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', path.join(dir, m.file));
+        const o = Math.round(off(m) * 1000);
+        af.push(`[${i}:a]adelay=${o}|${o}[a${i}]`); aIn.push(`[a${i}]`);
       });
-      af.push(`${aIn.join('')}amix=inputs=${aIn.length}:normalize=0:dropout_transition=0,apad[aout]`);
-      aargs.push('-filter_complex', af.join(';'), '-map', '[aout]', '-c:a', 'aac', '-b:a', '96k', '-t', D.toFixed(2), tmpA);
+      if (mics.length) af.push(`${aIn.join('')}amix=inputs=${aIn.length}:normalize=0:dropout_transition=0,apad[aout]`);
+      else { aargs.push('-f', 'lavfi', '-i', `anullsrc=r=${RATE}:cl=mono`); af.push('[0:a]anull[aout]'); }
+      aargs.push('-filter_complex', af.join(';'), '-map', '[aout]', '-c:a', 'aac', '-ar', String(RATE), '-ac', '1', '-b:a', '96k', '-t', D.toFixed(2), tmpA);
       await ff(aargs);
-      hasAudio = true;
     }
-    await ff(['-loglevel', 'error', '-y', '-i', tmpV, ...(hasAudio ? ['-i', tmpA, '-map', '0:v', '-map', '1:a'] : []), '-c', 'copy', '-movflags', '+faststart', out + '.tmp.mp4']);
+    await ff(['-loglevel', 'error', '-y', '-i', tmpV, ...(hasAudio ? ['-i', tmpA, '-map', '0:v', '-map', '1:a'] : []), '-c', 'copy', out]);
     for (const f of [tmpV, tmpA]) fs.rmSync(f, { force: true });
-    for (const f of fs.readdirSync(path.join(dir, 'media')).filter((x) => x.endsWith('.clean.wav'))) fs.rmSync(path.join(dir, 'media', f), { force: true });
-    fs.renameSync(out + '.tmp.mp4', out);
-    const size = fs.statSync(out).size;
-    append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size, tracks: tr.length });
-    publish(cid, 'recording', { bytes: size });
-    composing.delete(cid);
-    log(`room session ${cid}: recording.mp4 ${size} bytes from ${vids.length} video + ${useMics.length} audio tracks`);
   }
+
+  // ── historical feeds: uploaded files (device, web app, Drive folder) ─────────────────────────────
+  // A file is received in chunks (Cloudflare and friends cap one request at ~100 MB), probed for its length,
+  // streams and capture time, moved into the session of the time it was recorded, and its sound is run
+  // through the same per-device segmenter as live audio (so it is transcribed like a live mic). The
+  // session's recording is rebuilt once nothing new has come in for a minute and a half.
+  const UPDIR = path.join(STATE_DIR, 'uploads');
+  fs.mkdirSync(UPDIR, { recursive: true });
+  const dirty = new Map(); // call id → last change (data into a finished session)
+  const DIRTY_MS = 90_000, CHUNK_MAX = 64 << 20;
+  async function streamTo(req, file, limit) {
+    let n = 0; const fd = fs.openSync(file, 'a');
+    try { for await (const x of req) { n += x.length; if (n > limit) throw err(413, 'chunk too large (64 MB max)'); fs.writeSync(fd, x); } }
+    finally { fs.closeSync(fd); }
+    return n;
+  }
+  // owner = 'dev_…' or 'room_…/person_…' (web app); uid = the sender's id for this file
+  async function uploadChunk(req, url, { r, d, by }) {
+    const uid = (url.searchParams.get('uid') || '').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 80);
+    if (!uid) throw err(400, 'uid is required (any id of this file, the same for all its chunks)');
+    const ref = `${d?.id || r.id}:${uid}`;
+    let done = one("SELECT * FROM imports WHERE source IN ('device','web') AND ref = ?", ref);
+    if (done?.status === 'failed') { exec('DELETE FROM imports WHERE id = ?', done.id); done = null; }
+    if (done) { for await (const _ of req); return { ok: true, duplicate: true, import: done }; }
+    const key = crypto.createHash('sha1').update(ref).digest('hex').slice(0, 24);
+    const part = path.join(UPDIR, key + '.part'), metaF = part + '.json';
+    let m; try { m = JSON.parse(fs.readFileSync(metaF, 'utf8')); } catch { m = { next: 0, bytes: 0 }; fs.rmSync(part, { force: true }); }
+    const seq = +url.searchParams.get('seq') || 0;
+    if (seq < m.next) { for await (const _ of req); return { ok: true, duplicate: true, next_seq: m.next }; }
+    if (seq > m.next) { for await (const _ of req); throw Object.assign(err(409, `expected seq ${m.next}`), { body: { next_seq: m.next } }); }
+    m.bytes += await streamTo(req, part, CHUNK_MAX); m.next++;
+    fs.writeFileSync(metaF, JSON.stringify(m));
+    if (url.searchParams.get('last') !== '1') return { ok: true, next_seq: m.next };
+    fs.rmSync(metaF, { force: true });
+    const imp = queueImport({ r, d, source: d ? 'device' : 'web', ref, file: part, name: url.searchParams.get('name'), mime: url.searchParams.get('mime'),
+      hint: { t0: +url.searchParams.get('t0') || null, last_modified: +url.searchParams.get('last_modified') || null }, bytes: m.bytes, by });
+    return { ok: true, import: imp };
+  }
+  function queueImport({ r, d, source, ref, file, name, mime, hint = {}, bytes = 0 }) {
+    const iid = id('imp');
+    exec('INSERT INTO imports (id, room_id, device_id, source, ref, name, mime, status, bytes, hint, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      iid, r.id, d?.id || null, source, ref, String(name || 'recording').slice(0, 200), (mime || '').slice(0, 80), 'queued', bytes, JSON.stringify(hint), Date.now());
+    const job = () => ingest(iid, file).catch((e) => { exec("UPDATE imports SET status = 'failed', error = ?, done_at = ? WHERE id = ?", e.message.slice(0, 500), Date.now(), iid); log(`import ${iid}: ${e.message}`); fs.rmSync(file, { force: true }); });
+    importChain = importChain.then(job, job);
+    return one('SELECT * FROM imports WHERE id = ?', iid);
+  }
+  let importChain = Promise.resolve();
+  function probeFile(file) {
+    return new Promise((res, rej) => {
+      const p = spawn('ffprobe', ['-v', 'error', '-show_entries', 'format=duration:format_tags=creation_time:stream=codec_type:stream_tags=creation_time', '-of', 'json', file], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let o = '', e = ''; p.stdout.on('data', (x) => (o += x)); p.stderr.on('data', (x) => (e += x));
+      p.on('close', (code) => {
+        if (code) return rej(err(400, `not a recording ffmpeg can read: ${e.trim().slice(0, 200)}`));
+        const j = JSON.parse(o || '{}'), st = j.streams || [];
+        const created = Date.parse(j.format?.tags?.creation_time || st.find((s) => s.tags?.creation_time)?.tags?.creation_time || '');
+        res({ duration: +j.format?.duration || 0, video: st.some((s) => s.codec_type === 'video'), audio: st.some((s) => s.codec_type === 'audio'), created: created > Date.UTC(2005, 0) && created < Date.now() + 86400_000 ? created : null });
+      });
+      p.on('error', rej);
+    });
+  }
+  function lastPts(file) {
+    return new Promise((res) => {
+      const p = spawn('ffprobe', ['-v', 'error', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', file], { stdio: ['ignore', 'pipe', 'ignore'] });
+      let max = 0, rest = '';
+      p.stdout.on('data', (x) => { const ls = (rest + x).split('\n'); rest = ls.pop(); for (const l of ls) { const [t, d] = l.split(',').map(Number); if (t + (d || 0) > max) max = t + (d || 0); } });
+      p.on('close', () => res(max)); p.on('error', () => res(0));
+    });
+  }
+  async function ingest(iid, file) {
+    const im = one('SELECT * FROM imports WHERE id = ?', iid);
+    exec("UPDATE imports SET status = 'processing' WHERE id = ?", iid);
+    const r = needRoom(im.room_id), d = im.device_id ? one('SELECT * FROM devices WHERE id = ?', im.device_id) : null;
+    const info = await probeFile(file);
+    if (!info.duration) info.duration = await lastPts(file);   // MediaRecorder WebM has no duration in its header
+    if (!info.duration || (!info.video && !info.audio)) throw err(400, 'no sound or picture in this file');
+    const hint = JSON.parse(im.hint || '{}'), dur = Math.round(info.duration * 1000);
+    // capture time: what the sender says > the file's own creation time > modified time − length > now − length
+    const start = Math.round(hint.t0 || info.created || (hint.last_modified ? hint.last_modified - dur : Date.now() - dur)), end = start + dur;
+    const c = isPerson(r) ? daySession(r, dayOf(start)) : roomSessionAt(r, start, end);
+    // its own participant: "<device> · upload" (a device), the person, or "Upload" (a room)
+    const who = d ? { id: `${d.id}-up`, name: `${d.name} · upload` } : { id: `up-${r.id}`, name: isPerson(r) ? r.name : 'Upload' };
+    const kind = info.video ? (info.audio ? 'av' : 'cam') : 'audio';
+    const ext = (path.extname(im.name || '').slice(1).toLowerCase().replace(/[^a-z0-9]/g, '') || (info.video ? 'mp4' : 'm4a')).slice(0, 5);
+    const seg = `up${start}`, rel = path.join('media', `${who.id}-${kind}-${seg}.${ext}`);
+    fs.mkdirSync(path.join(callDir(c), 'media'), { recursive: true });
+    try { fs.renameSync(file, path.join(callDir(c), rel)); } catch { fs.copyFileSync(file, path.join(callDir(c), rel)); fs.rmSync(file, { force: true }); }
+    const bytes = fs.statSync(path.join(callDir(c), rel)).size;
+    exec('INSERT OR REPLACE INTO tracks (call_id, device_id, kind, seg, mime, file, start_ms, end_ms, bytes, next_seq) VALUES (?,?,?,?,?,?,?,?,?,1)', c.id, who.id, kind, seg, im.mime || (info.video ? 'video/mp4' : 'audio/mp4'), rel, start, end, bytes);
+    const p = people(c.id);
+    if (!p[who.id]) { p[who.id] = { name: who.name, joined_at: start, left_at: end, device: true, upload: true }; writeJson(c, 'participants.json', p); }
+    append(c, 'events.jsonl', { type: 'room.upload', at: Date.now(), data: { import: iid, source: im.source, name: im.name, start_ms: start, end_ms: end, kind } });
+    if (info.audio) {
+      // decode the sound (16 kHz mono) and feed it to the segmenter on the file's own clock
+      const s = sink(c, who);
+      await new Promise((res, rej) => {
+        const f = spawn('nice', ['-n', '10', 'ffmpeg', '-loglevel', 'error', '-i', path.join(callDir(c), rel), '-vn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let pos = 0, e = '', carry = Buffer.alloc(0);
+        f.stdout.on('data', (pcm) => { pcm = carry.length ? Buffer.concat([carry, pcm]) : pcm; const n = pcm.length & ~1; carry = pcm.subarray(n); if (!n) return; s.write(pcm.subarray(0, n), Date.now(), start + (pos / 2 / RATE) * 1000); pos += n; });
+        f.stderr.on('data', (x) => (e += x).length > 2000 && (e = e.slice(-2000)));
+        f.on('close', (code) => (code ? rej(err(500, `decode: ${e.trim().slice(-300)}`)) : res()));
+        f.on('error', rej);
+      });
+      s.close(); sinks.delete(`${c.id}|${who.id}`);
+      flushPending(c.id, true);
+    }
+    exec("UPDATE imports SET status = 'done', call_id = ?, start_ms = ?, end_ms = ?, bytes = ?, done_at = ? WHERE id = ?", c.id, start, end, bytes, Date.now(), iid);
+    log(`import ${iid}: ${im.name} → ${c.id} (${Math.round(dur / 1000)} s, ${kind})`);
+    if (q.get.get(c.id).state !== 'joined_recording') dirty.set(c.id, Date.now());
+    notifyRoom(r.id);
+  }
+  // finished sessions that got new data: rebuild the recording once it has been quiet for a while
+  setInterval(() => {
+    for (const [cid, t] of dirty) {
+      if (Date.now() - t < DIRTY_MS || composing.has(cid)) continue;
+      if (one("SELECT 1 FROM imports WHERE call_id = ? AND status = 'processing'", cid)) continue;
+      const c = q.get.get(cid); dirty.delete(cid);
+      if (!c || c.state === 'joined_recording') continue;
+      for (const [k, sk] of sinks) if (sk.call === cid) { sk.close(); sinks.delete(k); }
+      flushPending(cid, true);
+      compose(cid).catch((e) => { log(`compose ${cid}: ${e.message}`); composing.delete(cid); });
+    }
+  }, 15_000).unref();
+
+  // Drive: every few minutes, new audio / video files in a watched folder are imported (each file once).
+  const DRIVE_MS = Number(process.env.DRIVE_IMPORT_MS || 300_000);
+  let driveBusy = false;
+  async function driveScan() {
+    if (driveBusy || !googleReady()) return;
+    driveBusy = true;
+    try {
+      for (const r of all('SELECT * FROM rooms WHERE drive_folder IS NOT NULL')) {
+        let pageToken;
+        do {
+          const qs = new URLSearchParams({ q: `'${r.drive_folder}' in parents and trashed = false and (mimeType contains 'video/' or mimeType contains 'audio/')`,
+            fields: 'nextPageToken, files(id, name, mimeType, size, createdTime, modifiedTime)', pageSize: '200', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true', ...(pageToken ? { pageToken } : {}) });
+          const l = await gapi('GET', `https://www.googleapis.com/drive/v3/files?${qs}`);
+          for (const f of l.files || []) {
+            if (one("SELECT 1 FROM imports WHERE source = 'drive' AND ref = ?", `${r.id}:${f.id}`)) continue;
+            const tmp = path.join(UPDIR, `drive-${f.id}`);
+            const resp = await gapi('GET', `https://www.googleapis.com/drive/v3/files/${f.id}?alt=media&supportsAllDrives=true`, undefined, { response: true });
+            if (!resp.ok) { log(`drive import ${f.name}: ${resp.status}`); continue; }
+            const fd = fs.openSync(tmp, 'w');
+            try { for await (const x of resp.body) fs.writeSync(fd, x); } finally { fs.closeSync(fd); }
+            queueImport({ r, d: null, source: 'drive', ref: `${r.id}:${f.id}`, file: tmp, name: f.name, mime: f.mimeType, hint: { last_modified: Date.parse(f.modifiedTime) || null }, bytes: +f.size || 0 });
+          }
+          pageToken = l.nextPageToken;
+        } while (pageToken);
+      }
+    } catch (e) { log(`drive import: ${e.message}`); }
+    finally { driveBusy = false; }
+  }
+  setInterval(() => driveScan().catch(() => {}), DRIVE_MS).unref();
+  setTimeout(() => driveScan().catch(() => {}), 30_000).unref();
 
   // idle auto-stop: no data from any device of the room for idle_stop_min minutes
   setInterval(() => {
     for (const c of all(`SELECT * FROM calls WHERE platform = 'room' AND state = 'joined_recording'`)) {
       const r = one('SELECT * FROM rooms WHERE id = ?', c.room_id);
       if (!r) { stopCall(c, 'room deleted'); continue; }
+      if (isPerson(r)) {
+        // the day is over (plus a quiet minute for the last chunks): finish it and build the recording
+        const quiet = Date.now() - Math.max(0, ...all('SELECT id FROM devices WHERE room_id = ?', r.id).map((d) => R(d.id).lastData || 0));
+        if (c.day && c.day < dayOf(Date.now()) && quiet > 60_000) stopCall(c, 'day over');
+        continue;
+      }
       if (!r.idle_stop_min) continue;
       const lastData = Math.max(c.joined_at || c.created_at, ...all('SELECT id FROM devices WHERE room_id = ?', r.id).map((d) => R(d.id).lastData || 0));
       if (Date.now() - lastData > r.idle_stop_min * 60_000) stopCall(c, 'idle');
@@ -659,6 +973,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       if (verb === 'audio' && req.method === 'POST') { audioIn(d, url.searchParams.get('session'), await body(req), +url.searchParams.get('t') || null); return send(res, 200, { ok: true }), true; }
       if (verb === 'media' && req.method === 'POST') return send(res, 200, mediaIn(d, url, await body(req))), true;
       if (verb === 'media/end' && req.method === 'POST') return send(res, 200, mediaEnd(d, url)), true;
+      if (verb === 'upload' && req.method === 'POST') { seen(d); return send(res, 200, await uploadChunk(req, url, { r: needRoom(d.room_id), d })), true; }
       const bl = verb.match(/^blob\/([a-f0-9]{16}\.wav)$/);
       if (bl && req.method === 'GET') {
         const f = path.join(BLOBS, bl[1]);
@@ -701,11 +1016,16 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   // app routes (signed in): return undefined when not ours
   async function appHttp(req, url, readJson) {
     const p = url.pathname, M = req.method;
-    if (p === '/api/rooms' && M === 'GET') return list();
-    if (p === '/api/rooms' && M === 'POST') return create(await readJson(req));
-    let m = p.match(/^\/api\/rooms\/(room_[a-f0-9]+)(?:\/([a-z]+))?$/);
+    if (p === '/api/rooms' && M === 'GET') return list('room');
+    if (p === '/api/rooms' && M === 'POST') return create({ ...(await readJson(req)), kind: 'room' });
+    if (p === '/api/people' && M === 'GET') return list('person');
+    if (p === '/api/people' && M === 'POST') return create({ ...(await readJson(req)), kind: 'person' });
+    let m = p.match(new RegExp(`^/api/(?:rooms|people)/(${SPACE})(?:/([a-z]+))?$`));
     if (m) {
       const [, rid, verb] = m;
+      // the file is the raw request body, in chunks: ?uid=&seq=&last=1&name=&mime=&last_modified=&t0=
+      if (verb === 'upload' && M === 'POST') return uploadChunk(req, url, { r: needRoom(rid), d: null });
+      if (verb === 'drive' && M === 'POST') return setDrive(rid, (await readJson(req)).folder || '');
       if (!verb && M === 'GET') return get(rid);
       if (!verb && M === 'PATCH') return update(rid, await readJson(req));
       if (!verb && M === 'DELETE') return remove(rid);

@@ -8,9 +8,11 @@
 <title>Room device</title>
 <!--
   MeetBot · example room device.
-  A phone, tablet or laptop browser becomes a device of a room: it sends its microphone (raw PCM over a websocket),
+  A phone, tablet or laptop browser becomes a device of a room or a person: it sends its microphone (raw PCM over a websocket),
   camera and screen (MediaRecorder chunks) while the room's session runs, and carries out commands (speak, message,
   show). It is also the reference for your own devices: everything it does is the plain device API (README › Rooms).
+  Offline recorder: with no network it records on the phone (IndexedDB) and uploads the recording later through
+  POST api/dev/upload, placed on the timeline by when it was recorded.
   Settings come from the link fragment (#server=…&token=…), so the token never reaches a server log.
 -->
 <style>
@@ -99,6 +101,12 @@
     <span class="muted" id="hint">Once allowed, this page follows the room: when anyone starts a session it sends what the room asks for, and stops when the session ends. Keep it open.</span>
   </section>
 
+  <section class="card" id="offline" style="display:grid;gap:12px">
+    <div class="row"><h2 class="grow">Record offline, sync later</h2><span class="chip" id="pend">nothing waiting</span></div>
+    <span class="muted">No network (a walk, a site visit)? Record here; it uploads by itself when this page is online again and lands at the time it was recorded.</span>
+    <div class="row"><button class="btn grow" id="orec">● Record offline</button><button class="btn" id="osync">Sync now</button></div>
+    <div class="muted" id="ostat"></div>
+  </section>
   <section class="card">
     <details><summary>Log · commands · settings</summary>
       <div style="display:grid;gap:10px;margin-top:12px"><div class="log" id="log"></div><button class="btn sm" id="forget">Forget this device on this browser</button></div>
@@ -164,13 +172,15 @@ async function pollLoop() {   // for networks that block websockets
 
 function onState(s) {
   st = s;
-  $('#devName').textContent = s.device.name; $('#roomName').textContent = s.room?.name || 'no room'; document.title = `${s.device.name} · ${s.room?.name || ''}`;
+  $('#devName').textContent = s.device.name; $('#roomName').textContent = (s.room?.kind === 'person' ? 'worn by ' : '') + (s.room?.name || 'no room'); document.title = `${s.device.name} · ${s.room?.name || ''}`;
   for (const k of ['audio', 'cam', 'screen']) { const el = $('#t-' + k); el.classList.toggle('want', !!s.device.caps[k]); el.classList.toggle('off', !s.device.caps[k]); el.querySelector('input').disabled = !s.device.caps[k]; }
   $('#facing').parentElement.classList.toggle('hide', !s.device.caps.cam);
   const live = !!s.session;
-  $('#state').className = 'chip ' + (live ? 'ok live' : ''); $('#state').innerHTML = `<span class="dot"></span>${live ? 'session live' : 'no session'}`;
+  const person = s.room?.kind === 'person';
+  $('#state').className = 'chip ' + (live ? 'ok live' : ''); $('#state').innerHTML = `<span class="dot"></span>${person ? (live ? 'on · sending today' : 'switched off') : live ? 'session live' : s.enabled === false ? 'switched off' : 'no session'}`;
   $('#by').textContent = live ? 'started by ' + String(s.session.started_by || '').replace(/^device:/, '') : '';
-  $('#start').classList.toggle('hide', live); $('#stop').classList.toggle('hide', !live);
+  $('#start').classList.toggle('hide', live || person); $('#stop').classList.toggle('hide', !live || person);
+  $('#hint').textContent = person ? 'Once allowed, this page sends while it is switched on (in the People tab) and open. With no network, use Record offline below.' : 'Once allowed, this page follows the room: when anyone starts a session it sends what the room asks for, and stops when the session ends. Keep it open.';
   $('#arm').classList.toggle('hide', !needsArm());
   for (const c of s.commands || []) runCommand(c);
   sync();
@@ -314,6 +324,59 @@ function runCommand(c) {
   else if (c.type === 'stop') { api('stop', { method: 'POST' }).catch(() => {}); ack(c.seq, 'ok'); }
   else ack(c.seq, 'unknown command on this example device');
 }
+
+// ── offline recorder: chunks in IndexedDB, uploaded in pieces when online ─────────────────────────
+const idb = new Promise((res, rej) => { const o = indexedDB.open('meetbot-offline', 1); o.onupgradeneeded = () => { o.result.createObjectStore('recs', { keyPath: 'id' }); o.result.createObjectStore('chunks', { keyPath: ['rec', 'i'] }); }; o.onsuccess = () => res(o.result); o.onerror = () => rej(o.error); });
+const tx = async (store, mode, fn) => { const db = await idb; return new Promise((res, rej) => { const t = db.transaction(store, mode); const r = fn(t.objectStore(store)); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+const recsAll = () => tx('recs', 'readonly', (s) => s.getAll());
+let orec = null;
+async function pendingLabel() {
+  const rs = (await recsAll()).filter((r) => r.done);
+  const mb = rs.reduce((n, r) => n + (r.bytes || 0), 0) / 1048576;
+  $('#pend').className = 'chip ' + (rs.length ? 'warn' : ''); $('#pend').textContent = rs.length ? `${rs.length} waiting · ${mb.toFixed(1)} MB` : 'nothing waiting';
+}
+$('#orec').onclick = async () => {
+  if (orec) { orec.mr.stop(); return; }
+  try {
+    const wantCam = st?.device?.caps?.cam;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: wantCam ? { facingMode: $('#facing').value, width: { ideal: 1280 }, frameRate: { ideal: 15 } } : false });
+    const mime = (wantCam ? ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'] : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']).find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000, videoBitsPerSecond: 600_000 } : {});
+    const rec = { id: 'off-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t0: Math.round(now()), mime: mr.mimeType || mime, n: 0, bytes: 0, done: false };
+    await tx('recs', 'readwrite', (s) => s.put(rec));
+    mr.ondataavailable = async (e) => { if (!e.data.size) return; const i = rec.n++; rec.bytes += e.data.size; await tx('chunks', 'readwrite', (s) => s.put({ rec: rec.id, i, blob: e.data })); await tx('recs', 'readwrite', (s) => s.put(rec)); };
+    mr.onstop = async () => { stream.getTracks().forEach((t) => t.stop()); await new Promise((r) => setTimeout(r, 300)); rec.done = true; rec.t1 = Math.round(now()); await tx('recs', 'readwrite', (s) => s.put(rec)); orec = null; $('#orec').textContent = '● Record offline'; $('#orec').classList.remove('danger'); log('offline recording saved on this device'); pendingLabel(); syncOffline(); };
+    mr.start(5000); orec = { mr, rec };
+    $('#orec').textContent = '■ Stop'; $('#orec').classList.add('danger'); log('recording offline'); keepAwake();
+    const tick = setInterval(() => { if (!orec) return clearInterval(tick); $('#ostat').textContent = `recording · ${fmt(now() - rec.t0)} · ${(rec.bytes / 1048576).toFixed(1)} MB on this device`; }, 500);
+  } catch (e) { log('offline: ' + e.message); alert('Allow the microphone (and camera) to record.'); }
+};
+let syncing = false;
+async function syncOffline() {
+  if (syncing || !TOKEN || !navigator.onLine) return; syncing = true;
+  try {
+    for (const rec of (await recsAll()).filter((r) => r.done)) {
+      const chunks = []; for (let i = 0; i < rec.n; i++) { const c = await tx('chunks', 'readonly', (s) => s.get([rec.id, i])); if (c) chunks.push(c.blob); }
+      const blob = new Blob(chunks, { type: rec.mime }), CH = 8 << 20, n = Math.max(1, Math.ceil(blob.size / CH));
+      const ext = /mp4/.test(rec.mime) ? (/video/.test(rec.mime) ? 'mp4' : 'm4a') : 'webm';
+      for (let i = 0; i < n; i++) {
+        const qs = new URLSearchParams({ uid: rec.id, seq: i, last: i === n - 1 ? 1 : 0, name: `offline-${new Date(rec.t0).toISOString().slice(0, 16).replace(':', '')}.${ext}`, mime: rec.mime, t0: rec.t0 });
+        try { const x = await api('upload?' + qs, { method: 'POST', body: blob.slice(i * CH, (i + 1) * CH) }); if (x.duplicate && x.import) break; }
+        catch (e) { if (e.status === 409 && e.body?.next_seq !== undefined) { i = e.body.next_seq - 1; continue; } throw e; }
+        $('#ostat').textContent = `uploading ${Math.round(((i + 1) / n) * 100)}%`;
+      }
+      for (let i = 0; i < rec.n; i++) await tx('chunks', 'readwrite', (s) => s.delete([rec.id, i]));
+      await tx('recs', 'readwrite', (s) => s.delete(rec.id));
+      log('offline recording uploaded'); $('#ostat').textContent = 'uploaded — it is placed at the time it was recorded';
+      pendingLabel();
+    }
+  } catch (e) { $('#ostat').textContent = 'sync waits for the network: ' + e.message; }
+  syncing = false;
+}
+$('#osync').onclick = syncOffline;
+addEventListener('online', syncOffline);
+setInterval(syncOffline, 30_000);
+pendingLabel();
 
 if (TOKEN) start();
 </script>

@@ -113,6 +113,14 @@ The calendar syncs every minute (and whenever you open it). Approving a meeting 
 approved meetings with a Meet, Teams or Zoom link are joined one minute before start. Finished meetings go to
 the bot's Drive under `MeetBot/<date time> · <title> (<call id>)/` every 5 minutes.
 
+**Follow your own calendars** so you don't have to invite the bot: share a calendar with the bot account
+(Google Calendar › Settings › your calendar › Share with specific people › the bot · *See all event details*), then
+Calendar › *Follow calendars* › the account's email. Per calendar: **Auto-join** (every meeting with a link you
+haven't declined) or **Ask me** (they wait for your approval like an invite). A meeting that is on several of these
+calendars is joined once. Work accounts may only allow free/busy sharing outside the company; then meeting links
+are hidden and the bot can't join. API: `GET|POST /api/calendar/sources {id, mode: auto|ask}` ·
+`PATCH|DELETE /api/calendar/sources/:id`; MCP `follow_calendar`.
+
 ## Bot service API (`/meeting/api`)
 
 | Verb | Call | Notes |
@@ -164,6 +172,35 @@ unchanged, and it shows up in the calendar and in Transcripts.
   share the screen (desktop browsers), play speech and show messages it is sent. It doubles as the reference
   client for the API below (one HTML file, no build).
 
+### People
+
+The same engine for devices a **person** wears or carries — a collar mic, a camera, a GoPro, a phone — in its own
+**People** tab (`/meeting/people.html`; ids `person_…`, the same API as rooms under `/api/people`).
+
+- **One session per person per day** (time zone `MEETBOT_TZ`, default `TZ` or Asia/Kolkata). Devices that are
+  **switched on** (the switch on each device card; rooms have it too) send whenever they are connected — no start /
+  stop. The day is finished and its recording put together after midnight.
+- **The recording keeps what matters**: video wherever a camera sent, and from microphones only the stretches with
+  speech; gaps over `TRIM_EMPTY_S` (10 s) are left out and `trim.json` keeps the transcript in step.
+- Agents: `list_people`, `get_room` (works on people too), `send_device_command`.
+
+### Recordings made earlier (rooms and people)
+
+A device that recorded offline (a GoPro, a phone without network, a recorder in a docking station) uploads its
+files later, and so can you: drag files onto a room or person in the web app, or let the bot watch a **Drive
+folder** (share it with the bot account; new audio / video files are imported every `DRIVE_IMPORT_MS`, 5 min).
+
+- Each file is placed by **when it was recorded**: `t0` from the sender, else the file's own creation time
+  (`creation_time` tag: cameras and phones write it), else its modified time minus its length.
+- A person's file goes into **that day**; a room's into the session it overlaps, or a new (finished) session.
+- Its sound is cut into sentences and transcribed like live audio (as "<device> · upload", the person, or
+  "Upload"); the session's recording is rebuilt once nothing new has come in for 90 s, and re-uploaded to Drive.
+- The example device page has **Record offline, sync later**: it records into the browser (IndexedDB) and uploads
+  when it is online again.
+
+Upload in pieces (edge proxies cap one request near 100 MB): `POST …/upload?uid=<file id>&seq=0,1,2…&last=1&name=&mime=&t0=&last_modified=`
+with the bytes as the body (≤ 64 MB per piece). The same `uid` again resumes, or returns the finished import.
+
 ### Device API (`/meeting/api/dev`)
 
 Authenticate with the device's token: `Authorization: Bearer mbd_…` (or `?token=` where headers are impossible).
@@ -182,6 +219,7 @@ CORS is open, so a device page may live anywhere.
 | media end | `POST /api/dev/media/end?session=<id>&track=…&seg=…` | a segment is finished (e.g. screen share stopped) |
 | ack | `POST /api/dev/ack {seq, result}` | a command was carried out |
 | blob | `GET /api/dev/blob/<name>.wav` | files commands point at (speech) |
+| upload | `POST /api/dev/upload?uid=&seq=&last=1&name=&mime=&t0=` | a file recorded earlier, in pieces (see above) |
 
 Use the device clock offset from `server_time` (e.g. `server_time - (sent + received) / 2`) for `t0` / `t`.
 Send audio one way per device (raw PCM *or* an `av` / `audio` track), not both.
@@ -193,6 +231,8 @@ display, a relay…). Devices acknowledge with `ack`.
 ### Rooms API (signed in / `MEETBOT_TOKEN`)
 
 `GET /api/rooms` · `POST /api/rooms {name}` · `GET|PATCH|DELETE /api/rooms/:id {name, mic_mode: loudest|all, idle_stop_min}` ·
+(people: `/api/people`, same calls) · `POST /api/rooms/:id/upload?…` (a file, in pieces) · `POST /api/rooms/:id/drive {folder}` (watch a Drive folder; empty = stop) ·
+`PATCH /api/devices/:id {enabled}` (switch a device on / off) ·
 `POST /api/rooms/:id/devices {name, caps {audio, cam, screen}}` (returns `token` + `page_url`) ·
 `POST /api/rooms/:id/start|stop` · `POST /api/rooms/:id/commands {type, …, to?: online|audio|cam|screen}` ·
 `GET|PATCH|DELETE /api/devices/:id` · `POST /api/devices/:id/rotate` (new token; old QR codes stop working) ·

@@ -37,6 +37,7 @@
     arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>', back: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
     drive: '<path d="M8.5 3.5h7l6 10.5-3.5 6h-12L2.5 14z"/><path d="m8.5 3.5 6.2 10.5H21.5M15.5 3.5 9 14l-3 6M2.5 14h12.2"/>',
     download: '<path d="M12 4v11M7 10.5l5 5 5-5M4.5 19.5h15"/>',
+    upload: '<path d="M12 15.5v-11M7 9l5-5 5 5M4.5 19.5h15"/>',
     user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
     alert: '<path d="M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9.5v4M12 17h.01"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8h.01"/>',
@@ -168,7 +169,7 @@
     const d = document.createElement('div'); d.className = 'dialog bezel palette'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Search');
     d.innerHTML = `<div class="core"><div class="pin">${icon('search', 'i20')}<input placeholder="Search transcripts or jump to…" aria-label="Search" autocomplete="off"><kbd>esc</kbd></div><div class="pl" role="listbox"></div></div>`;
     const inp = d.querySelector('input'), pl = d.querySelector('.pl');
-    const nav = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['rooms', 'Rooms', 'room'], ['speakers', 'Speakers', 'users']];
+    const nav = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['rooms', 'Rooms', 'room'], ['people', 'People', 'user'], ['speakers', 'Speakers', 'users']];
     let items = [], at = 0;
     const draw = () => {
       const q = inp.value.trim();
@@ -196,9 +197,9 @@
   // UI.shell({ active, root: '' (gateway pages) | '../' (transcriber pages), onSearch?, here: { transcripts: './' … } })
   function shell(o) {
     const g = o.root ?? '';
-    cfg = { ...o, gw: g, links: { calendar: g || './', transcripts: g + 't/', calls: g + 'calls.html', rooms: g + 'rooms.html', speakers: g + 't/#s', ...(o.links || {}) } };
+    cfg = { ...o, gw: g, links: { calendar: g || './', transcripts: g + 't/', calls: g + 'calls.html', rooms: g + 'rooms.html', people: g + 'people.html', speakers: g + 't/#s', ...(o.links || {}) } };
     cfg.searchHref = cfg.searchHref || cfg.links.transcripts + '#q=';
-    const items = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['rooms', 'Rooms', 'room'], ['speakers', 'Speakers', 'users']];
+    const items = [['calendar', 'Calendar', 'calendar'], ['transcripts', 'Transcripts', 'transcript'], ['calls', 'Live calls', 'live'], ['rooms', 'Rooms', 'room'], ['people', 'People', 'user'], ['speakers', 'Speakers', 'users']];
     const h = document.createElement('header'); h.className = 'topbar';
     h.innerHTML = `<a class="brand" href="${cfg.links.calendar}" aria-label="Meeting home"><span class="mark">${icon('wave')}</span><span>Meeting</span></a>
       <nav class="nav" id="appnav" aria-label="Main">${items.map(([k, l, ic]) => `<a href="${cfg.links[k]}" data-k="${k}" class="${k === o.active ? 'on' : ''}" ${k === o.active ? 'aria-current="page"' : ''}>${icon(ic)}<span>${l}</span></a>`).join('')}</nav>
@@ -219,7 +220,7 @@
     const g = cfg.gw ?? '';
     try {
       const calls = await fetch(g + 'api/calls?limit=20').then((r) => (r.ok ? r.json() : []));
-      const n = calls.filter((c) => c.live).length;
+      const n = calls.filter((c) => c.live && !String(c.url || '').startsWith('person:')).length;  // a person's day is always open; not a call
       chip('live', n ? `<a class="chip ok live" href="${cfg.links.calls}" title="${n} call${n > 1 ? 's' : ''} in progress"><span class="dot"></span><span class="lbl">${n} live</span></a>` : `<a class="chip" href="${cfg.links.calls}" title="No call in progress">${icon('bot', 'i12')}<span class="lbl">Bot idle</span></a>`);
     } catch {}
     if (cfg.active === 'calendar') return; // the calendar page reports its own status
