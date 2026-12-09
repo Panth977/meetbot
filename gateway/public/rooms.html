@@ -152,7 +152,7 @@ let sel = new URLSearchParams(location.hash.slice(1)).get('r'), rooms = [], room
 // One page, two modes: rooms (rooms.html) and people (people.html) share the engine and this page.
 const KIND = /people\.html$/.test(location.pathname) ? 'person' : 'room';
 const W = KIND === 'person'
-  ? { api: 'people', one: 'person', One: 'Person', many: 'People', icon: 'user', ph: 'Panth, Zeel, Field team…', all: 'All people', del: 'Their devices stop working (their QR codes die). Past days stay in Transcripts.' }
+  ? { api: 'people', one: 'person', One: 'Person', many: 'People', icon: 'user', ph: 'Alex, Sam, Field team…', all: 'All people', del: 'Their devices stop working (their QR codes die). Past days stay in Transcripts.' }
   : { api: 'rooms', one: 'room', One: 'Room', many: 'Rooms', icon: 'room', ph: 'Board room, Cabin 2, Lab…', all: 'All rooms', del: 'Its devices stop working (their QR codes die). Past sessions stay in Transcripts.' };
 document.title = 'Meeting · ' + W.many; $('#railName').textContent = W.many; $('#newLabel').textContent = 'New ' + W.one;
 
