@@ -3,7 +3,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certi
 WORKDIR /app
 COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
-COPY kit.mjs google.mjs calendar.mjs rooms.mjs server.mjs ./
+COPY kit.mjs google.mjs calendar.mjs rooms.mjs trim.mjs server.mjs ./
 COPY public ./public
 ENV NODE_NO_WARNINGS=1
 CMD ["node", "server.mjs"]

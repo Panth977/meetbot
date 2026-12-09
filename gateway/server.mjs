@@ -18,6 +18,7 @@ import { WebSocketServer } from 'ws';
 import { authed, checkLogin, sessionCookie, json, readJson, readBody, loginPage, handleMcp, pcmToWav } from './kit.mjs';
 import { calendar } from './calendar.mjs';
 import { rooms } from './rooms.mjs';
+import { trimRecording, eventsOf } from './trim.mjs';
 
 const run = promisify(execFile);
 const PORT = Number(process.env.PORT || 8080);
@@ -388,11 +389,25 @@ async function finish(id) {
       if (r.url) {
         const resp = await fetch(r.url);
         if (resp.ok) {
-          const out = path.join(callDir(c), 'recording.mp4');
-          fs.writeFileSync(out + '.tmp', Buffer.from(await resp.arrayBuffer())); fs.renameSync(out + '.tmp', out);
+          const out = path.join(callDir(c), 'recording.mp4'), raw = out + '.raw';
+          fs.writeFileSync(raw, Buffer.from(await resp.arrayBuffer()));
+          // Cut the stretches with nobody in the meeting before the recording lands in the archive
+          // (the transcriber and Drive only ever see the trimmed file).
+          let t = null;
+          try { t = await trimRecording({ src: raw, dst: out + '.tmp', events: eventsOf(callDir(c)), t0: q.get.get(id).recording_start_ms }); }
+          catch (e) { t = { skipped: `trim failed: ${String(e.message).slice(0, 200)}` }; }
+          if (t.empty) {
+            fs.rmSync(raw, { force: true });
+            writeJson(c, 'trim.json', t);
+            append(c, 'events.jsonl', { type: 'recording_dropped', at: Date.now(), reason: t.reason, seconds: t.original_s });
+            publish(id, 'recording', { bytes: 0, dropped: t.reason });
+            return;
+          }
+          if (t.segments) { fs.renameSync(out + '.tmp', out); fs.rmSync(raw, { force: true }); writeJson(c, 'trim.json', t); }
+          else { fs.rmSync(out + '.tmp', { force: true }); fs.renameSync(raw, out); }
           const size = fs.statSync(out).size;
-          append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size });
-          publish(id, 'recording', { bytes: size });
+          append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size, ...(t.segments ? { trimmed_s: t.removed_s, pieces: t.segments.length } : { untrimmed: t.skipped }) });
+          publish(id, 'recording', { bytes: size, ...(t.segments ? { trimmed_s: t.removed_s } : {}) });
           return;
         }
       }

@@ -198,7 +198,12 @@ UI.shell({ active: 'transcripts', root: '../', links: { transcripts: './', speak
 UI.hydrate();
 
 async function api(p, opt = {}) { const r = await fetch('api/' + p, { ...opt, headers: { 'content-type': 'application/json' } }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.status); return d; }
-const rel = (ms) => (ms - media.t0) / 1000;
+// Recording seconds for a wall-clock time. A trimmed recording (empty stretches cut) maps through its kept pieces.
+const rel = (ms) => {
+  const g = media.segments; if (!g?.length) return (ms - media.t0) / 1000;
+  for (const s of g) { if (ms < s.from_ms) return s.at; if (ms <= s.to_ms) return s.at + (ms - s.from_ms) / 1000; }
+  const l = g[g.length - 1]; return l.at + (l.to_ms - l.from_ms) / 1000;
+};
 const seek = (t, box) => { v.currentTime = Math.max(0, t); if (v.paused) v.play().catch(() => {}); if (box) showBox(box); };
 
 // skeletons while loading
@@ -213,12 +218,12 @@ async function boot() {
   $('#title').textContent = ttl; document.title = ttl + ' · Meeting';
   $('#back').href = `./#m=${id}`;
   const nsp = new Set(M.lines.map((l) => l.speaker_id)).size;
-  $('#sub').innerHTML = `<span>${new Date(media.t0 || M.started_at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span><span class="dim">·</span><span>${nsp} speaker${nsp === 1 ? '' : 's'}</span><span class="dim">·</span><span>${M.lines.length} lines</span>${M.pending ? `<span class="chip warn sm"><span class="spin" style="width:9px;height:9px"></span>${M.pending} still transcribing</span>` : ''}`;
+  $('#sub').innerHTML = `<span>${new Date(media.t0 || M.started_at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span><span class="dim">·</span><span>${nsp} speaker${nsp === 1 ? '' : 's'}</span><span class="dim">·</span><span>${M.lines.length} lines</span>${media.removed_s >= 1 ? `<span class="dim">·</span><span title="Stretches with nobody in the meeting were cut from the recording">${mmss(media.removed_s)} empty cut</span>` : ''}${M.pending ? `<span class="chip warn sm"><span class="spin" style="width:9px;height:9px"></span>${M.pending} still transcribing</span>` : ''}`;
   $('#links').innerHTML = `${media.drive ? `<a class="btn ghost sm" href="${esc(media.drive)}" target="_blank" rel="noopener">${icon('drive', 'i14')}<span class="lbl">Drive</span></a>` : ''}<a class="btn ghost sm" href="api/meetings/${id}/export?format=md" target="_blank">${icon('download', 'i14')}<span class="lbl">Markdown</span></a><a class="btn ghost sm" href="../calls.html#c=${id}">${icon('live', 'i14')}<span class="lbl">Call</span></a><a class="btn sm" href="./#m=${id}">${icon('users', 'i14')}<span class="lbl">Who is who</span></a>`;
   if (media.recording) {
     v.src = media.recording;
     const tr = document.createElement('track'); tr.kind = 'captions'; tr.label = 'Transcript'; tr.srclang = 'en'; tr.default = true; tr.src = `api/meetings/${id}/captions.vtt?ts=${Date.now()}`; v.appendChild(tr);
-  } else { $('#vwrap').innerHTML = `<div class="empty novideo"><div class="em-ic">${icon('video', 'i20')}</div><h4>No recording for this meeting</h4><p>The transcript, events and notes still work.</p></div>`; }
+  } else { $('#vwrap').innerHTML = `<div class="empty novideo"><div class="em-ic">${icon('video', 'i20')}</div><h4>No recording for this meeting</h4><p>${media.dropped ? esc(media.dropped) + ' ' : ''}The transcript, events and notes still work.</p></div>`; }
   dur = Math.max(1, ...M.lines.map((l) => rel(l.end_ms)), ...tline.map((e) => e.t));
   v.addEventListener('loadedmetadata', () => { if (isFinite(v.duration)) dur = v.duration; drawTimeline(); });
   v.addEventListener('timeupdate', onTime);

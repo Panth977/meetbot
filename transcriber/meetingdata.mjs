@@ -32,16 +32,33 @@ export function meetingData({ db, ARCHIVE, one, all, exec }) {
     return m?.recording_start_ms || call.recording_start_ms || call.joined_at || m?.started_at || call.created_at || 0;
   }
 
+  // A trimmed recording (gateway/trim.mjs) left out stretches with nobody in the meeting; trim.json
+  // lists the kept pieces, so a wall-clock time maps to its second in the recording. A time inside a
+  // cut stretch maps to where the recording resumes.
+  function trim(id) {
+    const t = readJson(path.join(folder(id), 'trim.json'), null);
+    return t?.segments?.length ? t : null;
+  }
+  function clock(id) {
+    const base = t0(id), segs = trim(id)?.segments;
+    if (!segs) return (ms) => Math.max(0, (ms - base) / 1000);
+    return (ms) => {
+      for (const g of segs) { if (ms < g.from_ms) return g.at; if (ms <= g.to_ms) return g.at + (ms - g.from_ms) / 1000; }
+      const g = segs[segs.length - 1]; return g.at + (g.to_ms - g.from_ms) / 1000;
+    };
+  }
+
   function media(id) {
     const dir = folder(id);
     const call = readJson(path.join(dir, 'call.json'), {});
     const has = fs.existsSync(path.join(dir, 'recording.mp4'));
-    return { t0: t0(id), recording: has ? `../api/calls/${id}/file?path=recording.mp4` : null, title: call.title || null, url: call.url, platform: call.platform, calendar_event_id: call.calendar_event_id || null, state: call.state };
+    const tr = trim(id), dropped = readJson(path.join(dir, 'trim.json'), null)?.empty ? 'Nobody joined, so the recording was not kept.' : null;
+    return { t0: t0(id), segments: tr?.segments || null, removed_s: tr?.removed_s || 0, dropped, recording: has ? `../api/calls/${id}/file?path=recording.mp4` : null, title: call.title || null, url: call.url, platform: call.platform, calendar_event_id: call.calendar_event_id || null, state: call.state };
   }
 
   function timeline(id) {
-    const dir = folder(id), base = t0(id), out = [];
-    const sec = (ms) => Math.max(0, (ms - base) / 1000);
+    const dir = folder(id), out = [];
+    const sec = clock(id);
     for (const c of readJsonl(path.join(dir, 'chat.jsonl'))) out.push({ t: sec(c.timestamp_ms || c.at), kind: 'chat', who: c.sender_name || '', text: c.text });
     for (const e of readJsonl(path.join(dir, 'events.jsonl'))) {
       const d = e.data || {};
@@ -56,9 +73,9 @@ export function meetingData({ db, ARCHIVE, one, all, exec }) {
 
   const ts = (s) => { const ms = Math.max(0, Math.round(s * 1000)); const h = Math.floor(ms / 3600000), m = Math.floor(ms / 60000) % 60, x = Math.floor(ms / 1000) % 60; return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}.${String(ms % 1000).padStart(3, '0')}`; };
   function captions(id) {
-    const base = t0(id);
+    const sec = clock(id);
     const rows = all('SELECT l.start_ms, l.end_ms, l.text, s.name FROM lines l LEFT JOIN speakers s ON s.id = l.speaker_id WHERE l.meeting_id = ? AND length(l.text) > 0 ORDER BY l.start_ms', id);
-    const cues = rows.map((r, i) => `${i + 1}\n${ts((r.start_ms - base) / 1000)} --> ${ts((r.end_ms - base) / 1000 + 0.6)}\n<v ${(r.name || '?').replace(/[<>]/g, '')}>${(r.name || '?').replace(/[<>]/g, '')}: ${r.text.replace(/-->/g, '→')}`);
+    const cues = rows.map((r, i) => `${i + 1}\n${ts(sec(r.start_ms))} --> ${ts(sec(r.end_ms) + 0.6)}\n<v ${(r.name || '?').replace(/[<>]/g, '')}>${(r.name || '?').replace(/[<>]/g, '')}: ${r.text.replace(/-->/g, '→')}`);
     return `WEBVTT\n\n${cues.join('\n\n')}\n`;
   }
 
@@ -79,5 +96,5 @@ export function meetingData({ db, ARCHIVE, one, all, exec }) {
     set: (id, markdown, by = 'owner') => { exec('INSERT INTO notes (meeting_id, markdown, updated_at, by) VALUES (?,?,?,?) ON CONFLICT (meeting_id) DO UPDATE SET markdown = excluded.markdown, updated_at = excluded.updated_at, by = excluded.by', id, markdown ?? '', Date.now(), by); return notes.get(id); },
   };
 
-  return { media, timeline, captions, labels, notes, t0, folder };
+  return { media, timeline, captions, labels, notes, t0, clock, folder };
 }

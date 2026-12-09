@@ -127,6 +127,14 @@ Archive per call (`archive/<date>-<call id>/`, written live): `call.json`, `even
 `participants.json`, `audio/<participant>/<start-ms>.wav` + `utterances.jsonl` (one file per spoken sentence per
 person), `recording.mp4`.
 
+Empty stretches are cut from `recording.mp4` when the call ends: the wait before anyone joins, any break where
+everyone left, and the tail after the last person left — whenever nobody but the bot was in the meeting for more
+than `TRIM_EMPTY_S` seconds (default 10; `TRIM_PAD_S`, default 2, is kept next to people). Cuts are on keyframes
+with stream copy (no re-encode: an hour trims in seconds). `trim.json` lists the kept pieces against the meeting's
+real clock, so the transcript, captions and timeline stay in step. If nobody joined at all, the recording is not
+kept. `TRIM_EMPTY=off` turns it off; `TRIM_IGNORE_NAMES` (comma list of name fragments, e.g. `notetaker,otter`)
+makes other bots not count as people.
+
 ## Rooms
 
 Meetings in a physical room, recorded by **devices** instead of a bot: microphones, cameras, a screen, a phone on
