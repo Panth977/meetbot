@@ -598,7 +598,9 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     if (seq < t.next_seq) return { ok: true, duplicate: true, next_seq: t.next_seq };
     if (seq > t.next_seq) throw Object.assign(err(409, `expected seq ${t.next_seq}`), { body: { next_seq: t.next_seq } });
     fs.appendFileSync(path.join(callDir(c), t.file), body);
-    exec('UPDATE tracks SET bytes = bytes + ?, next_seq = next_seq + 1, end_ms = ? WHERE call_id = ? AND device_id = ? AND kind = ? AND seg = ?', body.length, Date.now(), c.id, d.id, kind, seg);
+    // t1 = when the device recorded the chunk's end (a phone that was offline sends its chunks late); never in the future
+    const t1 = Math.min(Date.now(), +url.searchParams.get('t1') || Date.now());
+    exec('UPDATE tracks SET bytes = bytes + ?, next_seq = next_seq + 1, end_ms = MAX(COALESCE(end_ms, 0), ?) WHERE call_id = ? AND device_id = ? AND kind = ? AND seg = ?', body.length, Math.max(t.start_ms, t1), c.id, d.id, kind, seg);
     seen(d);
     const r = R(d.id); r.lastData = Date.now(); r.streaming = { ...r.streaming, [kind === 'av' ? 'cam' : kind]: true, ...(kind === 'av' || kind === 'audio' ? { audio: true } : {}) };
     if (kind === 'av' || kind === 'audio') decode(c, d, t).write(body);
@@ -607,7 +609,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   function decode(c, d, t) {
     const k = `${c.id}|${d.id}|${t.kind}|${t.seg}`;
     if (decoders.has(k)) return decoders.get(k);
-    const ff = spawn('ffmpeg', ['-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const ff = spawn('ffmpeg', ['-loglevel', 'error', '-i', 'pipe:0', '-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', String(RATE), '-f', 's16le', 'pipe:1'], { stdio: ['pipe', 'pipe', 'ignore'] });
     let pos = 0; const base = t.start_ms;
     ff.stdout.on('data', (pcm) => { try { { const cc = q.get.get(c.id); if (!cc || (cc.state !== 'joined_recording' && Date.now() - (cc.ended_at || 0) > GRACE_MS && kindOfCall(cc) !== 'person')) return; } const s = sink(c, d); s.write(pcm, Date.now(), base + (pos / 2 / RATE) * 1000); pos += pcm.length; } catch {} });
     ff.on('error', (e) => log(`decoder ${k}: ${e.message}`));
@@ -622,7 +624,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     const sid = url.searchParams.get('session');
     const c = DAY_RE.test(sid || '') ? sessionFor(d, sid) : sid ? q.get.get(sid) : liveSession(d.room_id);
     if (!c || c.room_id !== d.room_id) throw err(404, 'no such session');
-    exec('UPDATE tracks SET end_ms = ? WHERE call_id = ? AND device_id = ? AND kind = ? AND seg = ?', Date.now(), c.id, d.id, kind, seg);
+    exec('UPDATE tracks SET end_ms = COALESCE(end_ms, ?) WHERE call_id = ? AND device_id = ? AND kind = ? AND seg = ?', Date.now(), c.id, d.id, kind, seg);
     const k = `${c.id}|${d.id}|${kind}|${seg}`;
     if (decoders.has(k)) { decoders.get(k).end(); decoders.delete(k); }
     if (kind === 'screen') append(c, 'events.jsonl', { type: 'participant_events.screenshare', at: Date.now(), data: { event_type: 'screenshare_stop', participant_uuid: d.id, participant_name: d.name } });
@@ -698,7 +700,21 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       const dir = callDir(c);
       const tr = all('SELECT * FROM tracks WHERE call_id = ? AND bytes > 0 ORDER BY start_ms', cid).filter((t) => fs.existsSync(path.join(dir, t.file)));
       const vids = tr.filter((t) => ['cam', 'screen', 'av'].includes(t.kind));
-      const mics = tr.filter((t) => t.kind === 'mic');
+      // A device that records sound and picture in one file (kind av, or audio alone) brings its own sound: it is
+      // taken from that file (gaps filled by its timestamps), so lips and voice can't drift apart. Raw PCM mics
+      // (ESP32s, browsers without WebM) keep their own track.
+      const extracted = [];
+      for (const t of tr.filter((x) => x.kind === 'av' || x.kind === 'audio')) {
+        const pcm = path.join(dir, t.file + '.snd.pcm');
+        try {
+          await ff(['-loglevel', 'error', '-y', '-i', path.join(dir, t.file), '-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', String(RATE), '-f', 's16le', pcm]);
+          const n = fs.statSync(pcm).size;
+          if (n > RATE) extracted.push({ ...t, kind: 'mic', file: path.relative(dir, pcm), end_ms: t.start_ms + Math.round((n / 2 / RATE) * 1000) });
+          else fs.rmSync(pcm, { force: true });
+        } catch (e) { log(`sound of ${t.file}: ${e.message.slice(0, 200)}`); fs.rmSync(pcm, { force: true }); }
+      }
+      const ownSound = new Set(extracted.map((t) => t.device_id));
+      const mics = [...tr.filter((t) => t.kind === 'mic' && !ownSound.has(t.device_id)), ...extracted];
       const room = one('SELECT mic_mode, clean FROM rooms WHERE id = ?', c.room_id);
       const parts = islands(c, tr);
       if (!parts.length) { append(c, 'events.jsonl', { type: 'recording_missing', at: Date.now(), error: 'nothing recorded' }); return; }
@@ -717,11 +733,16 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       }
       const dims = {};
       for (const v of vids) dims[v.device_id + v.kind] ??= await probe(path.join(dir, v.file));
+      // the canvas follows the pictures: phones held upright (and no screen share) give an upright video
+      const camKeys = [...new Set(vids.filter((v) => v.kind !== 'screen').map((v) => v.device_id + v.kind))];
+      const upright = !vids.some((v) => v.kind === 'screen') && camKeys.length > 0 && camKeys.every((k) => dims[k] && dims[k].h > dims[k].w);
+      const camDevN = new Set(vids.filter((v) => v.kind !== 'screen').map((v) => v.device_id)).size;
+      const canvas = upright && camDevN === 1 ? { W: 720, H: 1280 } : { W: 1280, H: 720 };
       const out = path.join(dir, 'recording.mp4'), files = [], segments = [];
       let at = 0;
       for (const [i, [a, b]] of parts.entries()) {
         const f = `${out}.part${i}.mp4`;
-        await composeWindow({ dir, a, b, vids, mics: useMics, cleaned, dims, hasAudio: useMics.length > 0, out: f });
+        await composeWindow({ dir, a, b, vids, mics: useMics, cleaned, dims, hasAudio: useMics.length > 0, out: f, ...canvas });
         files.push(f); segments.push({ from_ms: a, to_ms: b, at: Math.round(at * 1000) / 1000 }); at += (b - a) / 1000;
       }
       if (files.length === 1) fs.renameSync(files[0], out + '.tmp.mp4');
@@ -732,6 +753,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
         for (const f of [...files, list]) fs.rmSync(f, { force: true });
       }
       for (const f of cleaned.values()) if (f) fs.rmSync(f, { force: true });
+      for (const t of extracted) fs.rmSync(path.join(dir, t.file), { force: true });
       fs.renameSync(out + '.tmp.mp4', out);
       const t0 = c.recording_start_ms || c.joined_at || c.created_at, span = ((c.ended_at || Date.now()) - t0) / 1000;
       writeJson(c, 'trim.json', { version: 1, t0, original_s: Math.round(span * 10) / 10, trimmed_s: Math.round(at * 10) / 10, removed_s: Math.max(0, Math.round((span - at) * 10) / 10), empty_s: EMPTY_MS / 1000, pad_s: PAD_MS / 1000, segments, at: Date.now() });
@@ -745,12 +767,12 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
   }
   // One piece [a, b] (wall ms) of the recording: screen big, cameras beside it; mics mixed. Two passes, then a
   // mux: with the WebM cameras and the raw mics in one filter graph ffmpeg starves the audio.
-  async function composeWindow({ dir, a, b, vids: allV, mics: allM, cleaned, dims, hasAudio, out }) {
+  async function composeWindow({ dir, a, b, vids: allV, mics: allM, cleaned, dims, hasAudio, out, W = 1280, H = 720 }) {
     const D = Math.max(1, (b - a) / 1000);
     const over = (t) => t.start_ms < b && (t.end_ms || t.start_ms) > a;
     const vids = allV.filter(over), mics = allM.filter(over);
     const seek = (t) => Math.max(0, (a - t.start_ms) / 1000), off = (t) => Math.max(0, (t.start_ms - a) / 1000);
-    const W = 1280, H = 720, tmpV = out + '.v.mp4', tmpA = out + '.a.m4a';
+    const tmpV = out + '.v.mp4', tmpA = out + '.a.m4a';
     const screens = vids.filter((v) => v.kind === 'screen');
     const camDevs = [...new Set(vids.filter((v) => v.kind !== 'screen').map((v) => v.device_id))];
     const portrait = camDevs.length && camDevs.every((d) => { const v = vids.find((x) => x.device_id === d && x.kind !== 'screen'); const m = dims[d + v.kind]; return m && m.h > m.w; });
@@ -769,7 +791,8 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       if (seek(v) > 0) vargs.push('-ss', seek(v).toFixed(3));
       vargs.push('-i', path.join(dir, v.file));
       const bx = box(v);
-      fl.push(`[${n}:v]setpts=PTS-STARTPTS+${off(v).toFixed(3)}/TB,fps=15,scale=${bx.w}:${bx.h}:force_original_aspect_ratio=decrease,pad=${bx.w}:${bx.h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0c10[v${n}]`);
+      // an av file keeps its own clock (its sound is taken from the same zero), other video starts at its first frame
+      fl.push(`[${n}:v]setpts=${v.kind === 'av' ? 'PTS' : 'PTS-STARTPTS'}+${off(v).toFixed(3)}/TB,fps=15,scale=${bx.w}:${bx.h}:force_original_aspect_ratio=decrease,pad=${bx.w}:${bx.h}:(ow-iw)/2:(oh-ih)/2:color=0x0b0c10[v${n}]`);
       fl.push(`[${last}][v${n}]overlay=${bx.x}:${bx.y}:eof_action=pass[o${n}]`);
       last = `o${n}`; n++;
     }
@@ -927,7 +950,8 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       if (building.has(c.id)) continue;
       const last = one('SELECT MAX(end_ms) AS t FROM tracks WHERE call_id = ? AND bytes > 0', c.id)?.t;
       if (!last) continue;
-      const snap = snapAt.get(c.id) ?? (() => { try { return fs.statSync(path.join(callDir(c), 'recording.mp4')).mtimeMs; } catch { return 0; } })();
+      // no snapshot yet: count from when its data began (else a fresh session would be built on its first chunk)
+      const snap = snapAt.get(c.id) ?? (() => { try { return fs.statSync(path.join(callDir(c), 'recording.mp4')).mtimeMs; } catch { return one('SELECT MIN(start_ms) AS t FROM tracks WHERE call_id = ? AND bytes > 0', c.id)?.t || Date.now(); } })();
       if (last <= snap) continue;
       const quiet = Date.now() - last > LIVE_QUIET_MS;
       if (!quiet && Date.now() - snap < LIVE_SNAP_MS) continue;

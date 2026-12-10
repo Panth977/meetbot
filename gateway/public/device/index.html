@@ -14,9 +14,10 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <!--
   MeetBot · example room device.
-  A phone, tablet or laptop browser becomes a device of a room or a person: it sends its microphone (raw PCM over a websocket),
-  camera and screen (MediaRecorder chunks) while the room's session runs, and carries out commands (speak, message,
-  show). It is also the reference for your own devices: everything it does is the plain device API (README › Rooms).
+  A phone, tablet or laptop browser becomes a device of a room or a person: it records its microphone and camera together
+  in one MediaRecorder file (track "av", so sound and picture can't drift apart) and its screen, sends the chunks while the
+  session runs (each saved on the device first, so a dropped network or a reload loses nothing), and carries out commands
+  (speak, message, show). Browsers without WebM send the microphone as raw PCM over a websocket instead. It is also the reference for your own devices: everything it does is the plain device API (README › Rooms).
   Offline recorder: with no network it records on the phone (IndexedDB) and uploads the recording later through
   POST api/dev/upload, placed on the timeline by when it was recorded.
   Settings come from the link fragment (#server=…&token=…), so the token never reaches a server log.
@@ -63,7 +64,7 @@
   .tr input { position: absolute; top: 8px; right: 8px; accent-color: var(--acc); }
   .meter { height: 8px; border-radius: 99px; background: rgba(0,0,0,.4); border: 1px solid var(--line); overflow: hidden; }
   .meter i { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, #5ee0a0, #8d9bff 70%, #ff8fc0); transition: transform 120ms linear; }
-  video { width: 100%; border-radius: 16px; background: #000; display: none; aspect-ratio: 16/9; object-fit: cover; }
+  video { width: 100%; max-height: 60dvh; border-radius: 16px; background: #000; display: none; aspect-ratio: 16/9; object-fit: contain; }
   video.on { display: block; animation: rise 400ms var(--ease) both; }
   @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
   .log { display: grid; gap: 4px; max-height: 200px; overflow: auto; font: 12px ui-monospace, Menlo, monospace; color: var(--fg2); }
@@ -80,6 +81,11 @@
   <div class="row"><div class="grow"><h2 id="roomName">Recorder</h2><h1 id="devName">Not connected</h1></div><span class="chip" id="conn"><span class="dot"></span>offline</span></div>
   <button class="btn primary hide" id="install">Install on this phone</button>
 
+  <section class="card hide" id="dup" style="display:grid;gap:12px">
+    <h2>Already open</h2>
+    <span id="dupMsg">Recorder is open in another tab or in the installed app on this phone. Only one may record at a time.</span>
+    <button class="btn primary" id="takeover">Use it here instead</button>
+  </section>
   <section class="card" id="setup">
     <div style="display:grid;gap:12px">
       <h2>Connect</h2>
@@ -93,6 +99,7 @@
   <section class="card status hide" id="panel">
     <div class="row"><span class="chip" id="state"><span class="dot"></span>idle</span><span class="grow"></span><span class="muted" id="by"></span></div>
     <div class="clock" id="clock">—</div>
+    <span class="chip warn hide" id="q"></span>
     <div class="tracks">
       <label class="tr" id="t-audio"><input type="checkbox" checked aria-label="Send microphone"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>Mic</label>
       <label class="tr" id="t-cam"><input type="checkbox" checked aria-label="Send camera"><svg viewBox="0 0 24 24"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6H7l1.5-2h7L17 6h1.5A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5Z"/><circle cx="12" cy="12.5" r="3.5"/></svg>Camera</label>
@@ -126,7 +133,7 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
 const RATE = 16000;
-let SERVER = '', TOKEN = '', st = null, offset = 0, ws = null, audio = null, cam = null, scr = null, armed = { audio: false, cam: false }, seenCmd = new Set(), lastLevel = 0, wake = null;
+let arming = false, SERVER = '', TOKEN = '', st = null, offset = 0, ws = null, audio = null, cam = null, scr = null, armed = { audio: false, cam: false }, seenCmd = new Set(), lastLevel = 0, wake = null;
 
 // ── settings: fragment → localStorage ────────────────────────────────────────────────────────────
 const frag = new URLSearchParams(location.hash.slice(1));
@@ -138,7 +145,7 @@ const log = (m) => { const d = document.createElement('div'); d.textContent = ne
 const now = () => Date.now() + offset;
 const H = () => ({ authorization: 'Bearer ' + TOKEN });
 async function api(path, opt = {}) {
-  const r = await fetch(`${SERVER}/api/dev/${path}`, { ...opt, headers: { ...H(), ...(opt.headers || {}) } });
+  const r = await fetch(`${SERVER}/api/dev/${path}`, { signal: AbortSignal.timeout?.(opt.body ? 60_000 : 35_000), ...opt, headers: { ...H(), ...(opt.headers || {}) } });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(d.error || r.status), { status: r.status, body: d });
   return d;
@@ -199,12 +206,14 @@ function onState(s) {
   if (person && s.enabled && !recSince) recSince = now(); if (!s.enabled) recSince = 0;
   $('#hint').textContent = person ? 'Once allowed, this page sends while it is switched on (in the People tab) and open. With no network, use Record offline below.' : 'Once allowed, this page follows the room: when anyone starts a session it sends what the room asks for, and stops when the session ends. Keep it open.';
   $('#arm').classList.toggle('hide', !needsArm());
+  // reopened / reloaded while switched on: pick the mic and camera up again by itself (allowed before = no prompt)
+  if (needsArm() && (person ? s.enabled : !!s.session)) autoArm();
   for (const c of s.commands || []) runCommand(c);
   sync();
 }
 const needsArm = () => st && ((st.device.caps.audio && !armed.audio) || (st.device.caps.cam && !armed.cam));
 let recSince = 0;
-setInterval(() => { $('#clock').textContent = st?.room?.kind === 'person' ? (recSince && (audio || cam || scr) ? fmt(now() - recSince) : st?.enabled ? 'ready' : 'stopped') : st?.session ? fmt(now() - st.session.started_at) : '—'; }, 500);
+setInterval(() => { $('#clock').textContent = st?.room?.kind === 'person' ? (recSince && Object.values(running()).some(Boolean) ? fmt(now() - recSince) : st?.enabled ? 'ready' : 'stopped') : st?.session ? fmt(now() - st.session.started_at) : '—'; }, 500);
 // ── a person's phone: Start / Stop recording (switches this device on / off) and choose what to record ──
 const pickedCaps = () => ({ audio: $('#t-audio input').checked, cam: $('#t-cam input').checked, screen: $('#t-screen input').checked });
 $('#recOn').onclick = async () => {
@@ -232,17 +241,36 @@ $('#stop').onclick = async () => { $('#stop').disabled = true; try { await api('
 
 // ── permissions once; then follow the room ───────────────────────────────────────────────────────
 let micStream = null, camStream = null;
-async function arm() {
-  const want = st.device.caps;
+async function autoArm() {
+  if (arming) return;
   try {
-    if (want.audio && !micStream) { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); armed.audio = true; meterOn(); }
-    if (want.cam && !camStream) { camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: $('#facing').value, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15 } } }); armed.cam = true; $('#preview').srcObject = camStream; $('#preview').classList.add('on'); }
-    log('permissions granted'); keepAwake();
-  } catch (e) { log('permission: ' + e.message); alert('Allow the microphone / camera for this page to work as a room device.'); }
+    const q = async (n) => (await navigator.permissions?.query({ name: n }))?.state;
+    const need = st.device.caps;
+    if ((need.audio && (await q('microphone')) !== 'granted') || (need.cam && (await q('camera')) !== 'granted')) return; // needs a tap on Allow
+  } catch { return; }
+  log('picking the mic / camera up again'); arm(true);
+}
+function watchTracks(stream, kind) {
+  for (const t of stream.getTracks()) t.addEventListener('ended', () => {
+    log(`${kind === 'cam' ? 'camera' : 'microphone'} was taken away by the phone; getting it back…`);
+    if (kind === 'cam') { camStream = null; armed.cam = false; $('#preview').classList.remove('on'); } else { micStream = null; armed.audio = false; }
+    setTimeout(() => arm(true), 800);
+  }, { once: true });
+}
+async function arm(quiet = false) {
+  const want = st.device.caps;
+  if (arming) return; arming = true;
+  try {
+    if (want.audio && !micStream) { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); armed.audio = true; watchTracks(micStream, 'audio'); meterOn(); }
+    if (want.cam && !camStream) { camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: $('#facing').value, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15 } } }); armed.cam = true; watchTracks(camStream, 'cam'); $('#preview').srcObject = camStream; $('#preview').classList.add('on'); }
+    log('permissions granted'); keepAwake(); navigator.storage?.persist?.().catch(() => {});
+  } catch (e) { log('permission: ' + e.message); if (!quiet) alert('Allow the microphone / camera for this page to work as a room device.'); }
+  arming = false;
   $('#arm').classList.toggle('hide', !needsArm());
   sync();
 }
-$('#arm').onclick = arm;
+$('#arm').onclick = () => arm();
+for (const ev of ['loadedmetadata', 'resize']) $('#preview').addEventListener(ev, () => { const v = $('#preview'); if (v.videoWidth) v.style.aspectRatio = `${v.videoWidth} / ${v.videoHeight}`; });
 $('#facing').onchange = async () => { if (!camStream) return; const was = !!cam; stopCam(); camStream.getTracks().forEach((t) => t.stop()); camStream = null; armed.cam = false; await arm(); if (was) sync(); };
 for (const k of ['audio', 'cam', 'screen']) $('#t-' + k + ' input').onchange = async () => {
   if (st?.room?.kind === 'person') {
@@ -254,21 +282,128 @@ for (const k of ['audio', 'cam', 'screen']) $('#t-' + k + ' input').onchange = a
   sync();
 };
 async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
-addEventListener('visibilitychange', () => { if (!document.hidden && micStream) keepAwake(); });
+// back on screen: the phone may have stopped the camera while the page was hidden
+addEventListener('visibilitychange', () => { if (document.hidden) return; keepAwake(); if (st && needsArm() && (armed.audio || armed.cam || st.enabled)) arm(true); else sync(); });
 
+const running = () => ({ audio: !!audio || ['av', 'audio'].includes(main?.track), cam: !!cam || ['av', 'cam'].includes(main?.track), screen: !!scr });
 // what should be running right now
 function sync() {
   if (!st) return;
   const on = (k) => st.want[k] && $('#t-' + k + ' input').checked;
-  if (on('audio') && micStream) startAudio(); else stopAudio();
-  if (on('cam') && camStream) startCam(); else stopCam();
-  if (!on('screen')) stopScreen();
+  const sid = st.session?.id;
+  const wantA = !!(sid && on('audio') && micStream?.getAudioTracks().some((t) => t.readyState === 'live'));
+  const wantV = !!(sid && on('cam') && camStream?.getVideoTracks().some((t) => t.readyState === 'live'));
+  if (WEBM) {
+    const track = wantA && wantV ? 'av' : wantA ? 'audio' : wantV ? 'cam' : null;
+    if (!track) stopMain();
+    else if (!main || main.dead || main.session !== sid || main.track !== track) {
+      stopMain();
+      const tracks = [...(wantV ? camStream.getVideoTracks() : []), ...(wantA ? micStream.getAudioTracks() : [])];
+      main = recorder(new MediaStream(tracks), track, track === 'av' ? AV_MIME : track === 'audio' ? A_MIME : V_MIME);
+    }
+  } else {
+    if (wantA) startAudio(); else stopAudio();
+    if (wantV) startCam(); else stopCam();
+  }
+  if (!on('screen') || !sid || (scr && scr.session !== sid)) stopScreen();
   $('#share').classList.toggle('hide', !(on('screen') && !scr && navigator.mediaDevices?.getDisplayMedia));
   if (on('screen') && !navigator.mediaDevices?.getDisplayMedia) log('this browser cannot share its screen (phones cannot); use a desktop browser');
-  for (const k of ['audio', 'cam', 'screen']) $('#t-' + k).classList.toggle('on', !!({ audio, cam, screen: scr })[k]);
+  const r = running();
+  for (const k of ['audio', 'cam', 'screen']) $('#t-' + k).classList.toggle('on', !!r[k]);
 }
 
-// ── microphone → 16 kHz 16-bit PCM over a websocket ──────────────────────────────────────────────
+// ── live capture ─────────────────────────────────────────────────────────────────────────────────
+// Sound and picture are recorded by ONE MediaRecorder (track "av"; "audio" with the camera off, "cam" with the mic
+// off), so they can never drift apart: the server takes the transcript's audio and the recording's sound out of
+// that same file. Every 2-second chunk is saved on the phone (IndexedDB) before it is sent, and sent in order
+// from there, so a dropped network, a reload or a killed app loses nothing: what is left goes up as soon as the
+// page is back. Browsers without WebM (iPhone Safari) use the fallback below.
+const pick = (l) => l.find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
+const AV_MIME = pick(['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']);
+const A_MIME = pick(['audio/webm;codecs=opus', 'audio/webm']);
+const V_MIME = pick(['video/webm;codecs=vp8', 'video/webm', 'video/mp4']);
+const WEBM = !!(AV_MIME && A_MIME);
+let main = null; // the running recorder (av | audio | cam)
+const liveDb = new Promise((res, rej) => { const o = indexedDB.open('meetbot-live', 1); o.onupgradeneeded = () => { o.result.createObjectStore('segs', { keyPath: 'seg' }); o.result.createObjectStore('chunks', { keyPath: ['seg', 'seq'] }); }; o.onsuccess = () => res(o.result); o.onerror = () => rej(o.error); });
+const ltx = async (store, mode, fn) => { const db = await liveDb; return new Promise((res, rej) => { const t = db.transaction(store, mode); const r = fn(t.objectStore(store)); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); }); };
+const mem = new Map(); // seg → Map(seq → chunk) when the phone's storage refuses (full, private mode)
+const memSegs = new Map();
+// a piece's record is shared by its recorder (n, t0, ended) and the uploader (sent): each only patches its own fields
+async function putSeg(seg, patch) {
+  try { await ltx('segs', 'readwrite', (s) => { const g = s.get(seg); g.onsuccess = () => s.put({ sent: 0, ...(g.result || memSegs.get(seg) || {}), ...patch, seg }); return g; }); }
+  catch { memSegs.set(seg, { sent: 0, ...(memSegs.get(seg) || {}), ...patch, seg }); }
+}
+const saveSeg = (m) => putSeg(m.seg, { session: m.session, track: m.track, t0: m.t0, mime: m.mime, n: m.n, ended: m.ended });
+async function saveChunk(m, seq, blob, t1) {
+  const c = { seg: m.seg, seq, blob, t1 };
+  try { await ltx('chunks', 'readwrite', (s) => s.put(c)); } catch { if (!mem.has(m.seg)) mem.set(m.seg, new Map()); mem.get(m.seg).set(seq, c); }
+  await saveSeg(m);
+}
+async function allSegs() { let l = []; try { l = await ltx('segs', 'readonly', (s) => s.getAll()); } catch {} for (const v of memSegs.values()) if (!l.some((x) => x.seg === v.seg)) l.push(v); return l.sort((a, b) => a.t0 - b.t0); }
+async function getChunk(seg, seq) { const m = mem.get(seg)?.get(seq); if (m) return m; try { return await ltx('chunks', 'readonly', (s) => s.get([seg, seq])); } catch { return null; } }
+async function dropChunk(seg, seq) { mem.get(seg)?.delete(seq); try { await ltx('chunks', 'readwrite', (s) => s.delete([seg, seq])); } catch {} }
+async function dropSeg(m) { for (let i = 0; i < m.n; i++) await dropChunk(m.seg, i); mem.delete(m.seg); memSegs.delete(m.seg); try { await ltx('segs', 'readwrite', (s) => s.delete(m.seg)); } catch {} }
+const mine = new Set(); // segments a recorder on this page is still writing (anything else in storage is left over)
+
+function recorder(stream, track, mime) {
+  const meta = { seg: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), session: st.session.id, track, t0: Math.round(now()), mime: '', n: 0, sent: 0, ended: false };
+  let mr;
+  try { mr = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 64_000, videoBitsPerSecond: track === 'screen' ? 900_000 : 600_000 }); }
+  catch (e) { log(`${track}: cannot record (${e.message})`); return null; }
+  meta.mime = mr.mimeType || mime; mine.add(meta.seg);
+  const h = { session: meta.session, track, mr, dead: false, stop() { try { mr.state !== 'inactive' && mr.stop(); } catch {} }, flush() { try { mr.state === 'recording' && mr.requestData(); } catch {} } };
+  let chain = Promise.resolve(); // keeps the chunks in order
+  mr.onstart = () => { meta.t0 = Math.round(now()); chain = chain.then(() => saveSeg(meta)); };
+  mr.ondataavailable = (e) => { if (!e.data.size) return; const seq = meta.n++, t1 = Math.round(now()); chain = chain.then(() => saveChunk(meta, seq, e.data, t1)).then(pumpSoon); };
+  mr.onstop = () => { chain = chain.then(() => { meta.ended = true; mine.delete(meta.seg); return saveSeg(meta); }).then(pumpSoon); };
+  mr.onerror = (e) => { log(`${track} recorder stopped: ${e.error?.message || 'error'} — starting a new piece`); h.dead = true; h.stop(); setTimeout(sync, 500); };
+  // a track the phone took away (another app grabbed the camera, permission revoked) ends the piece
+  for (const t of stream.getTracks()) t.addEventListener('ended', () => { h.dead = true; h.stop(); setTimeout(sync, 500); }, { once: true });
+  mr.start(2000);
+  log(`${track} → server (${meta.mime.split(';')[0]}${track === 'av' ? ', sound + picture in one file' : ''})`);
+  return h;
+}
+function stopMain() { if (!main) return; main.stop(); log(`${main.track} stopped`); main = null; }
+
+// the uploader: oldest piece first, chunks in order; the server says which chunk it wants next
+let pumping = false, pumpT = null, backoff = 2000;
+const pumpSoon = () => { clearTimeout(pumpT); pumpT = setTimeout(pump, 50); };
+async function pump() {
+  if (pumping || !TOKEN) return; pumping = true;
+  let waiting = 0;
+  try {
+    for (const m of await allSegs()) {
+      if (!m.ended && !mine.has(m.seg)) { m.ended = true; await putSeg(m.seg, { ended: true }); } // left over from a page that closed
+      while (m.sent < m.n) {
+        const c = await getChunk(m.seg, m.sent);
+        if (!c) { m.sent++; await putSeg(m.seg, { sent: m.sent }); continue; } // lost (storage cleared): skip it
+        try {
+          const r = await api(`media?session=${m.session}&track=${m.track}&seg=${m.seg}&seq=${m.sent}&t0=${m.t0}&t1=${c.t1}&mime=${encodeURIComponent(m.mime)}`, { method: 'POST', body: c.blob });
+          await dropChunk(m.seg, m.sent); m.sent = r.next_seq ?? m.sent + 1; await putSeg(m.seg, { sent: m.sent }); backoff = 2000;
+        } catch (e) {
+          if (e.status === 409 && e.body?.next_seq !== undefined) { for (let i = m.sent; i < e.body.next_seq; i++) await dropChunk(m.seg, i); m.sent = e.body.next_seq; await putSeg(m.seg, { sent: m.sent }); continue; }
+          if (e.status === 409 || e.status === 404 || e.status === 400) { log(`a ${m.track} piece was refused (${e.message}); dropped`); await dropSeg(m); m.dropped = true; break; }
+          throw e; // network: try again later
+        }
+      }
+      if (m.dropped) continue;
+      if (m.ended && m.sent >= m.n) { await api(`media/end?session=${m.session}&track=${m.track}&seg=${m.seg}`, { method: 'POST' }).catch(() => {}); await dropSeg(m); }
+    }
+    setQ(0);
+  } catch (e) {
+    for (const m of await allSegs()) waiting += m.n - m.sent;
+    setQ(waiting, e.message); backoff = Math.min(30_000, backoff * 1.6); clearTimeout(pumpT); pumpT = setTimeout(pump, backoff);
+  } finally { pumping = false; }
+}
+function setQ(n, why = '') { const q = $('#q'); q.textContent = n ? `${n * 2} s waiting to upload — kept on this phone${why ? ` (${why})` : ''}` : ''; q.classList.toggle('hide', !n); }
+setInterval(pump, 5000);
+addEventListener('online', pumpSoon);
+// the phone may freeze or kill a hidden page: save what is recorded so far right away
+const flushAll = () => { main?.flush(); scr?.flush?.(); };
+addEventListener('pagehide', flushAll);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });
+
+// ── fallback for browsers without WebM (iPhone Safari): mic as 16 kHz PCM over a websocket, camera video-only ──
 const WORKLET = `class P extends AudioWorkletProcessor { constructor(o) { super(); this.r = sampleRate / ${RATE}; this.t = 0; this.buf = new Int16Array(1600); this.n = 0; this.sum = 0; }
   process(inputs) { const x = inputs[0][0]; if (!x) return true;
     for (; this.t < x.length; this.t += this.r) { const i = Math.floor(this.t), f = this.t - i, v = x[i] + ((x[i + 1] ?? x[i]) - x[i]) * f;
@@ -277,7 +412,8 @@ const WORKLET = `class P extends AudioWorkletProcessor { constructor(o) { super(
     this.t -= x.length; return true; } } registerProcessor('pcm16k', P);`;
 let actx = null, node = null;
 async function meterOn() {
-  actx = new AudioContext();
+  try { node?.disconnect(); } catch {}
+  actx ||= new AudioContext();
   await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'text/javascript' })));
   const src = actx.createMediaStreamSource(micStream);
   node = new AudioWorkletNode(actx, 'pcm16k');
@@ -310,7 +446,7 @@ function stopAudio() { if (!audio) return; const a = audio; audio = null; try { 
 
 // ── camera / screen → MediaRecorder chunks, posted in order (resent on failure) ────────────────
 const MIME = ['video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((m) => window.MediaRecorder?.isTypeSupported?.(m)) || '';
-function recorder(stream, track) {
+function recorderLegacy(stream, track) {
   const sid = st.session.id, seg = Math.random().toString(36).slice(2, 10), t0 = Math.round(now());
   const vOnly = new MediaStream(stream.getVideoTracks());
   const mr = new MediaRecorder(vOnly, { mimeType: MIME, videoBitsPerSecond: track === 'screen' ? 900_000 : 600_000 });
@@ -334,13 +470,13 @@ function recorder(stream, track) {
   log(`${track} → server (${(mr.mimeType || MIME).split(';')[0]})`);
   return { session: sid, stop: () => { try { mr.state !== 'inactive' && mr.stop(); } catch {} } };
 }
-function startCam() { if (cam && cam.session === st.session.id) return; stopCam(); if (!MIME) return log('this browser cannot record video'); cam = recorder(camStream, 'cam'); }
+function startCam() { if (cam && cam.session === st.session.id) return; stopCam(); if (!MIME) return log('this browser cannot record video'); cam = recorderLegacy(camStream, 'cam'); }
 function stopCam() { if (!cam) return; cam.stop(); cam = null; log('camera stopped'); }
 $('#share').onclick = async () => {
   try {
     const s = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10 } }, audio: false });
     s.getVideoTracks()[0].onended = () => { stopScreen(); sync(); };
-    scr = recorder(s, 'screen'); scr.stream = s; sync();
+    scr = recorder(s, 'screen', V_MIME); scr.stream = s; sync();
   } catch (e) { log('screen: ' + e.message); }
 };
 function stopScreen() { if (!scr) return; scr.stop(); scr.stream?.getTracks().forEach((t) => t.stop()); scr = null; log('screen stopped'); }
@@ -349,7 +485,7 @@ function stopScreen() { if (!scr) return; scr.stop(); scr.stream?.getTracks().fo
 setInterval(async () => {
   if (!st) return;
   let battery; try { const b = await navigator.getBattery?.(); if (b) battery = Math.round(b.level * 100) / 100; } catch {}
-  const hb = { level: lastLevel, streaming: { audio: !!audio, cam: !!cam, screen: !!scr }, battery, ua: navigator.userAgent.slice(0, 120) };
+  const hb = { level: lastLevel, streaming: running(), battery, ua: navigator.userAgent.slice(0, 120) };
   if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'hb', ...hb })); else api('hb', { method: 'POST', body: JSON.stringify(hb) }).catch(() => {});
 }, 3000);
 
@@ -423,7 +559,30 @@ addEventListener('online', syncOffline);
 setInterval(syncOffline, 30_000);
 pendingLabel();
 
-if (TOKEN) start();
+// one Recorder per phone: the browser tab and the installed app would otherwise record (and upload) twice
+function takenOver() {
+  stopMain(); stopScreen(); stopAudio(); stopCam();
+  for (const x of ['#setup', '#panel', '#offline']) $(x).classList.add('hide');
+  $('#dup').classList.remove('hide'); $('#dupMsg').textContent = 'Recorder was opened in another window, which records now.';
+  $('#takeover').onclick = () => location.reload();
+}
+async function boot() {
+  if (navigator.locks) {
+    const got = await new Promise((res) => {
+      navigator.locks.request('meetbot-recorder', { ifAvailable: true }, (lock) => { res(!!lock); return lock ? new Promise(() => {}) : null; })
+        .catch(() => takenOver()); // another window used "Use it here instead"
+    });
+    if (!got) {
+      for (const x of ['#setup', '#panel', '#offline']) $(x).classList.add('hide');
+      $('#dup').classList.remove('hide');
+      $('#takeover').onclick = () => { navigator.locks.request('meetbot-recorder', { steal: true }, () => new Promise(() => {})).catch(() => takenOver()); $('#dup').classList.add('hide'); $('#offline').classList.remove('hide'); if (TOKEN) start(); else $('#setup').classList.remove('hide'); pump(); };
+      return;
+    }
+  }
+  pump();
+  if (TOKEN) start();
+}
+boot();
 </script>
 </body>
 </html>
