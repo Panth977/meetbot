@@ -45,6 +45,7 @@ const KEEP_MS = 30_000;        // kept lines stay comparison partners this long 
 const ONLINE_MS = 45_000;      // a device is online when it polled / sent within this window
 const GRACE_MS = 10_000;       // after Stop, devices still deliver their last chunks (MediaRecorder flushes on stop)
 const TRACKS = new Set(['cam', 'screen', 'av', 'audio']);
+const HI_RATE = 48000; // the recording's sound (full band); speech-to-text and raw device mics run at 16 kHz
 const EXT = (mime) => (/mp4/.test(mime) ? 'mp4' : /ogg/.test(mime) ? 'ogg' : 'webm');
 const id = (p) => `${p}_${crypto.randomBytes(6).toString('hex')}`;
 const SPACE = '(?:room|person)_[a-f0-9]+';
@@ -707,9 +708,10 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       for (const t of tr.filter((x) => x.kind === 'av' || x.kind === 'audio')) {
         const pcm = path.join(dir, t.file + '.snd.pcm');
         try {
-          await ff(['-loglevel', 'error', '-y', '-i', path.join(dir, t.file), '-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', String(RATE), '-f', 's16le', pcm]);
+          // full band (48 kHz): the 16 kHz copy is only for speech-to-text
+          await ff(['-loglevel', 'error', '-y', '-i', path.join(dir, t.file), '-vn', '-af', `aresample=async=1:first_pts=0`, '-ac', '1', '-ar', String(HI_RATE), '-f', 's16le', pcm]);
           const n = fs.statSync(pcm).size;
-          if (n > RATE) extracted.push({ ...t, kind: 'mic', file: path.relative(dir, pcm), end_ms: t.start_ms + Math.round((n / 2 / RATE) * 1000) });
+          if (n > HI_RATE) extracted.push({ ...t, kind: 'mic', rate: HI_RATE, file: path.relative(dir, pcm), end_ms: t.start_ms + Math.round((n / 2 / HI_RATE) * 1000) });
           else fs.rmSync(pcm, { force: true });
         } catch (e) { log(`sound of ${t.file}: ${e.message.slice(0, 200)}`); fs.rmSync(pcm, { force: true }); }
       }
@@ -729,7 +731,7 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       const mode = CLEAN[room?.clean || 'noise'] || 'none', cleaned = new Map();
       for (const m of useMics) {
         const w = parts.some(([a, b]) => m.start_ms < b && (m.end_ms || m.start_ms) > a);
-        if (w && mode !== 'none') cleaned.set(m.file, await cleanMic(path.join(dir, m.file), mode).catch((e) => { log(`clean ${m.file}: ${e.message}`); return null; }));
+        if (w && mode !== 'none' && !m.rate) cleaned.set(m.file, await cleanMic(path.join(dir, m.file), mode).catch((e) => { log(`clean ${m.file}: ${e.message}`); return null; }));
       }
       const dims = {};
       for (const v of vids) dims[v.device_id + v.kind] ??= await probe(path.join(dir, v.file));
@@ -805,13 +807,13 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       mics.forEach((m, i) => {
         if (seek(m) > 0) aargs.push('-ss', seek(m).toFixed(3));
         const cl = cleaned.get(m.file);
-        if (cl) aargs.push('-i', cl); else aargs.push('-f', 's16le', '-ar', String(RATE), '-ac', '1', '-i', path.join(dir, m.file));
+        if (cl) aargs.push('-i', cl); else aargs.push('-f', 's16le', '-ar', String(m.rate || RATE), '-ac', '1', '-i', path.join(dir, m.file));
         const o = Math.round(off(m) * 1000);
-        af.push(`[${i}:a]adelay=${o}|${o}[a${i}]`); aIn.push(`[a${i}]`);
+        af.push(`[${i}:a]aresample=${HI_RATE},adelay=${o}|${o}[a${i}]`); aIn.push(`[a${i}]`);
       });
       if (mics.length) af.push(`${aIn.join('')}amix=inputs=${aIn.length}:normalize=0:dropout_transition=0,apad[aout]`);
-      else { aargs.push('-f', 'lavfi', '-i', `anullsrc=r=${RATE}:cl=mono`); af.push('[0:a]anull[aout]'); }
-      aargs.push('-filter_complex', af.join(';'), '-map', '[aout]', '-c:a', 'aac', '-ar', String(RATE), '-ac', '1', '-b:a', '96k', '-t', D.toFixed(2), tmpA);
+      else { aargs.push('-f', 'lavfi', '-i', `anullsrc=r=${HI_RATE}:cl=mono`); af.push('[0:a]anull[aout]'); }
+      aargs.push('-filter_complex', af.join(';'), '-map', '[aout]', '-c:a', 'aac', '-ar', String(HI_RATE), '-ac', '1', '-b:a', '128k', '-t', D.toFixed(2), tmpA);
       await ff(aargs);
     }
     await ff(['-loglevel', 'error', '-y', '-i', tmpV, ...(hasAudio ? ['-i', tmpA, '-map', '0:v', '-map', '1:a'] : []), '-c', 'copy', out]);

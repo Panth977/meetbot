@@ -143,6 +143,10 @@ TOKEN = localStorage.getItem('mb.token') || '';
 $('#server').value = SERVER; $('#token').value = TOKEN;
 const log = (m) => { const d = document.createElement('div'); d.textContent = new Date().toLocaleTimeString() + '  ' + m; $('#log').prepend(d); while ($('#log').children.length > 60) $('#log').lastChild.remove(); };
 const now = () => Date.now() + offset;
+// The microphone without the browser's voice-call clean-up: echo cancelling and noise suppression are made for
+// calls and muffle voices, swallow word endings and cut quiet or distant speech. Automatic gain stays on so a
+// voice across the table is as loud as one close by (speech detection relies on the level).
+const MIC = { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1, sampleRate: { ideal: 48000 } };
 const H = () => ({ authorization: 'Bearer ' + TOKEN });
 async function api(path, opt = {}) {
   const r = await fetch(`${SERVER}/api/dev/${path}`, { signal: AbortSignal.timeout?.(opt.body ? 60_000 : 35_000), ...opt, headers: { ...H(), ...(opt.headers || {}) } });
@@ -261,7 +265,7 @@ async function arm(quiet = false) {
   const want = st.device.caps;
   if (arming) return; arming = true;
   try {
-    if (want.audio && !micStream) { micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); armed.audio = true; watchTracks(micStream, 'audio'); meterOn(); }
+    if (want.audio && !micStream) { micStream = await navigator.mediaDevices.getUserMedia({ audio: MIC }); armed.audio = true; watchTracks(micStream, 'audio'); meterOn(); }
     if (want.cam && !camStream) { camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: $('#facing').value, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15 } } }); armed.cam = true; watchTracks(camStream, 'cam'); $('#preview').srcObject = camStream; $('#preview').classList.add('on'); }
     log('permissions granted'); keepAwake(); navigator.storage?.persist?.().catch(() => {});
   } catch (e) { log('permission: ' + e.message); if (!quiet) alert('Allow the microphone / camera for this page to work as a room device.'); }
@@ -348,7 +352,7 @@ const mine = new Set(); // segments a recorder on this page is still writing (an
 function recorder(stream, track, mime) {
   const meta = { seg: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), session: st.session.id, track, t0: Math.round(now()), mime: '', n: 0, sent: 0, ended: false };
   let mr;
-  try { mr = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 64_000, videoBitsPerSecond: track === 'screen' ? 900_000 : 600_000 }); }
+  try { mr = new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 128_000, videoBitsPerSecond: track === 'screen' ? 900_000 : 600_000 }); }
   catch (e) { log(`${track}: cannot record (${e.message})`); return null; }
   meta.mime = mr.mimeType || mime; mine.add(meta.seg);
   const h = { session: meta.session, track, mr, dead: false, stop() { try { mr.state !== 'inactive' && mr.stop(); } catch {} }, flush() { try { mr.state === 'recording' && mr.requestData(); } catch {} } };
@@ -520,9 +524,9 @@ $('#orec').onclick = async () => {
   if (orec) { orec.mr.stop(); return; }
   try {
     const wantCam = st?.device?.caps?.cam;
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: wantCam ? { facingMode: $('#facing').value, width: { ideal: 1280 }, frameRate: { ideal: 15 } } : false });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: MIC, video: wantCam ? { facingMode: $('#facing').value, width: { ideal: 1280 }, frameRate: { ideal: 15 } } : false });
     const mime = (wantCam ? ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'] : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']).find((m) => MediaRecorder.isTypeSupported(m)) || '';
-    const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000, videoBitsPerSecond: 600_000 } : {});
+    const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 128_000, videoBitsPerSecond: 600_000 } : {});
     const rec = { id: 'off-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), t0: Math.round(now()), mime: mr.mimeType || mime, n: 0, bytes: 0, done: false };
     await tx('recs', 'readwrite', (s) => s.put(rec));
     mr.ondataavailable = async (e) => { if (!e.data.size) return; const i = rec.n++; rec.bytes += e.data.size; await tx('chunks', 'readwrite', (s) => s.put({ rec: rec.id, i, blob: e.data })); await tx('recs', 'readwrite', (s) => s.put(rec)); };
