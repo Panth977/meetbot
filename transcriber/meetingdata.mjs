@@ -51,9 +51,9 @@ export function meetingData({ db, ARCHIVE, one, all, exec }) {
   function media(id) {
     const dir = folder(id);
     const call = readJson(path.join(dir, 'call.json'), {});
-    const has = fs.existsSync(path.join(dir, 'recording.mp4'));
+    const st = (() => { try { return fs.statSync(path.join(dir, 'recording.mp4')); } catch { return null; } })(), has = !!st;
     const tr = trim(id), dropped = readJson(path.join(dir, 'trim.json'), null)?.empty ? 'Nobody joined, so the recording was not kept.' : null;
-    return { t0: t0(id), segments: tr?.segments || null, removed_s: tr?.removed_s || 0, dropped, recording: has ? `../api/calls/${id}/file?path=recording.mp4` : null, title: call.title || null, url: call.url, platform: call.platform, calendar_event_id: call.calendar_event_id || null, state: call.state };
+    return { t0: t0(id), segments: tr?.segments || null, removed_s: tr?.removed_s || 0, dropped, recording: has ? `../api/calls/${id}/file?path=recording.mp4` : null, version: has ? Math.round(st.mtimeMs) : null, title: call.title || null, url: call.url, platform: call.platform, calendar_event_id: call.calendar_event_id || null, state: call.state };
   }
 
   function timeline(id) {

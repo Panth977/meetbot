@@ -217,19 +217,45 @@ async function boot() {
   const ttl = media.title || M.title || `${({ google_meet: 'Google Meet', teams: 'Teams', zoom: 'Zoom', room: 'Room' })[M.platform] || M.platform} meeting`;
   $('#title').textContent = ttl; document.title = ttl + ' · Meeting';
   $('#back').href = `./#m=${id}`;
-  const nsp = new Set(M.lines.map((l) => l.speaker_id)).size;
-  $('#sub').innerHTML = `<span>${new Date(media.t0 || M.started_at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span><span class="dim">·</span><span>${nsp} speaker${nsp === 1 ? '' : 's'}</span><span class="dim">·</span><span>${M.lines.length} lines</span>${media.removed_s >= 1 ? `<span class="dim">·</span><span title="Stretches with nobody in the meeting were cut from the recording">${mmss(media.removed_s)} empty cut</span>` : ''}${M.pending ? `<span class="chip warn sm"><span class="spin" style="width:9px;height:9px"></span>${M.pending} still transcribing</span>` : ''}`;
+  renderSub();
   $('#links').innerHTML = `${media.drive ? `<a class="btn ghost sm" href="${esc(media.drive)}" target="_blank" rel="noopener">${icon('drive', 'i14')}<span class="lbl">Drive</span></a>` : ''}<a class="btn ghost sm" href="api/meetings/${id}/export?format=md" target="_blank">${icon('download', 'i14')}<span class="lbl">Markdown</span></a><a class="btn ghost sm" href="../calls.html#c=${id}">${icon('live', 'i14')}<span class="lbl">Call</span></a><a class="btn sm" href="./#m=${id}">${icon('users', 'i14')}<span class="lbl">Who is who</span></a>`;
-  if (media.recording) {
-    v.src = media.recording;
-    const tr = document.createElement('track'); tr.kind = 'captions'; tr.label = 'Transcript'; tr.srclang = 'en'; tr.default = true; tr.src = `api/meetings/${id}/captions.vtt?ts=${Date.now()}`; v.appendChild(tr);
-  } else { $('#vwrap').innerHTML = `<div class="empty novideo"><div class="em-ic">${icon('video', 'i20')}</div><h4>No recording for this meeting</h4><p>${media.dropped ? esc(media.dropped) + ' ' : ''}The transcript, events and notes still work.</p></div>`; }
+  showVideo();
   dur = Math.max(1, ...M.lines.map((l) => rel(l.end_ms)), ...tline.map((e) => e.t));
   v.addEventListener('loadedmetadata', () => { if (isFinite(v.duration)) dur = v.duration; drawTimeline(); });
   v.addEventListener('timeupdate', onTime);
   renderTranscript(); renderEvents(); renderLabels(); renderNotes(); drawTimeline();
   UI.stagger(document.querySelector('#tr .thread'), 16);
   const t = new URLSearchParams(location.hash.slice(1)).get('t'); if (t) v.addEventListener('loadedmetadata', () => seek(+t), { once: true });
+}
+
+function renderSub() {
+  const nsp = new Set(M.lines.map((l) => l.speaker_id)).size;
+  $('#sub').innerHTML = `${isLive() ? '<span class="chip ok sm live"><span class="dot"></span>Live</span>' : ''}<span>${new Date(media.t0 || M.started_at).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span><span class="dim">·</span><span>${nsp} speaker${nsp === 1 ? '' : 's'}</span><span class="dim">·</span><span>${M.lines.length} lines</span>${media.removed_s >= 1 ? `<span class="dim">·</span><span title="Stretches with nobody in the meeting were cut from the recording">${mmss(media.removed_s)} empty cut</span>` : ''}${M.pending ? `<span class="chip warn sm"><span class="spin" style="width:9px;height:9px"></span>${M.pending} still transcribing</span>` : ''}`;
+}
+const LIVE_OFF = ['ended', 'fatal_error', 'data_deleted'];
+const isLive = () => M && !LIVE_OFF.includes(M.state);
+// The recording, or a note where it will be. A live room / person session gets a recording of what was
+// captured so far a minute after its devices go quiet (and every 15 min while they stream); an online call
+// gets its recording when the call ends.
+let recKey = null;
+function showVideo() {
+  $('#novid')?.remove();
+  const key = media.recording ? `${media.recording}|${media.version || ''}` : null;
+  if (key && key !== recKey) {
+    const at = v.currentTime || 0, fresh = !recKey; recKey = key;
+    v.style.display = '';
+    v.src = media.recording + (media.version ? `${media.recording.includes('?') ? '&' : '?'}v=${media.version}` : '');
+    if (!fresh) v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(at, v.duration || at); }, { once: true });
+    v.querySelector('track')?.remove();
+    const tr = document.createElement('track'); tr.kind = 'captions'; tr.label = 'Transcript'; tr.srclang = 'en'; tr.default = true; tr.src = `api/meetings/${id}/captions.vtt?ts=${Date.now()}`; v.appendChild(tr);
+  }
+  if (media.recording) return;
+  v.style.display = 'none';
+  const live = isLive(), room = M.platform === 'room';
+  const [h, p] = live
+    ? [room ? 'Recording so far comes in shortly' : 'Recording comes when the call ends', room ? 'What the devices captured is put together a minute after they go quiet. The transcript below updates live.' : 'The transcript below updates live.']
+    : ['No recording for this meeting', `${media.dropped ? esc(media.dropped) + ' ' : ''}The transcript, events and notes still work.`];
+  $('#vwrap').insertAdjacentHTML('beforeend', `<div class="empty novideo" id="novid"><div class="em-ic">${icon(live ? 'live' : 'video', 'i20')}</div><h4>${h}</h4><p>${p}</p></div>`);
 }
 
 // ── timeline ─────────────────────────────────────────────────────────────────────────────────────
@@ -467,7 +493,33 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest('textarea,input,select,[contenteditable]') || e.metaKey || e.ctrlKey) return;
   if (e.key === ' ') { e.preventDefault(); v.paused ? v.play() : v.pause(); } if (e.key === 'ArrowLeft') v.currentTime -= 5; if (e.key === 'ArrowRight') v.currentTime += 5;
 });
-setInterval(async () => { if (M?.pending && !document.activeElement?.isContentEditable && document.activeElement?.tagName !== 'SELECT') { M = await api('meetings/' + id); renderTranscript(); drawTimeline(); } }, 8000);
+// While the meeting is live (or lines are still being transcribed) new lines show up by themselves; the
+// recording, events and the live / ended state follow every half minute.
+const sig = (m) => m.state + '|' + m.lines.map((l) => `${l.id}:${l.status}:${l.speaker_id}:${l.edited ? 1 : 0}:${(l.text || '').length}`).join(',');
+let lastMedia = 0, polling = false;
+async function poll() {
+  if (!M || polling || document.hidden || !(isLive() || M.pending)) return;
+  if (document.activeElement?.isContentEditable || document.activeElement?.tagName === 'SELECT') return;
+  polling = true;
+  try {
+    const wasLive = isLive(), n = await api('meetings/' + id);
+    const pane = $('#tr'), atEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 80, top = pane.scrollTop;
+    const changed = sig(n) !== sig(M); M = n;
+    if (wasLive !== isLive() || Date.now() - lastMedia > 30_000) {
+      lastMedia = Date.now();
+      [media, tline] = await Promise.all([api(`meetings/${id}/media`), api(`meetings/${id}/timeline`)]);
+      showVideo(); renderEvents();
+    }
+    if (!changed) return;
+    renderTranscript(); renderSub();
+    dur = Math.max(1, isFinite(v.duration) && media.recording ? v.duration : 0, ...M.lines.map((l) => rel(l.end_ms)), ...tline.map((e) => e.t));
+    drawTimeline(); refreshCaptions();
+    // live: keep the newest line in view unless the reader scrolled up (or the video is driving the view)
+    if (isLive() && atEnd && v.paused) pane.scrollTop = pane.scrollHeight; else pane.scrollTop = top;
+  } catch {} finally { polling = false; }
+}
+setInterval(poll, 4000);
+document.addEventListener('visibilitychange', poll);
 boot();
 </script>
 </body>

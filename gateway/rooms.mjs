@@ -677,8 +677,22 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
     const lo = Math.min(...sp.map((x) => x[0])), hi = Math.max(...sp.map((x) => x[1]));
     return out.map(([a, b]) => [Math.round(Math.max(a, lo)), Math.round(Math.min(b, hi))]).filter(([a, b]) => b > a);
   }
+  // One build at a time per session: a call that comes in while one runs (a live snapshot, then Stop)
+  // waits and builds again afterwards, so the last build always sees every track.
+  const building = new Map(); // call id → { again }
   async function compose(cid) {
+    const b = building.get(cid);
+    if (b) { b.again = true; composing.add(cid); return; }
+    const me = { again: false }; building.set(cid, me);
+    try {
+      let failed = null;
+      do { me.again = false; try { await composeOnce(cid); failed = null; } catch (e) { failed = e; } } while (me.again);
+      if (failed) throw failed;
+    } finally { building.delete(cid); composing.delete(cid); }
+  }
+  async function composeOnce(cid) {
     const c = q.get.get(cid); if (!c) return;
+    const live = c.state === 'joined_recording';
     composing.add(cid);
     try {
       const dir = callDir(c);
@@ -722,10 +736,12 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       const t0 = c.recording_start_ms || c.joined_at || c.created_at, span = ((c.ended_at || Date.now()) - t0) / 1000;
       writeJson(c, 'trim.json', { version: 1, t0, original_s: Math.round(span * 10) / 10, trimmed_s: Math.round(at * 10) / 10, removed_s: Math.max(0, Math.round((span - at) * 10) / 10), empty_s: EMPTY_MS / 1000, pad_s: PAD_MS / 1000, segments, at: Date.now() });
       const size = fs.statSync(out).size;
-      append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size, tracks: tr.length, pieces: parts.length });
+      // a live session's snapshot is not an event of the meeting; only the final build is
+      if (!live) append(c, 'events.jsonl', { type: 'recording_saved', at: Date.now(), bytes: size, tracks: tr.length, pieces: parts.length });
+      else snapAt.set(cid, Date.now());
       publish(cid, 'recording', { bytes: size });
-      log(`room session ${cid}: recording.mp4 ${size} bytes, ${parts.length} piece(s), ${vids.length} video + ${useMics.length} audio tracks`);
-    } finally { composing.delete(cid); }
+      log(`room session ${cid}: ${live ? 'live snapshot ' : ''}recording.mp4 ${size} bytes, ${parts.length} piece(s), ${vids.length} video + ${useMics.length} audio tracks`);
+    } finally { if (!building.get(cid)?.again) composing.delete(cid); }
   }
   // One piece [a, b] (wall ms) of the recording: screen big, cameras beside it; mics mixed. Two passes, then a
   // mux: with the WebM cameras and the raw mics in one filter graph ffmpeg starves the audio.
@@ -900,6 +916,25 @@ export function rooms({ db, ARCHIVE, STATE_DIR, PUBLIC, q, callDir, append, writ
       compose(cid).catch((e) => { log(`compose ${cid}: ${e.message}`); composing.delete(cid); });
     }
   }, 15_000).unref();
+
+  // Live sessions (a room left running, a person's day): the recording so far is rebuilt once the devices
+  // have been quiet for LIVE_QUIET_MS after new data, or every LIVE_SNAP_MS while they keep streaming, so the
+  // meeting view can play it before the session ends. The final build still runs on Stop / at midnight.
+  const LIVE_QUIET_MS = Number(process.env.LIVE_QUIET_MS || 60_000), LIVE_SNAP_MS = Number(process.env.LIVE_SNAP_MS || 15 * 60_000);
+  const snapAt = new Map(); // call id → last live snapshot
+  setInterval(() => {
+    for (const c of all(`SELECT * FROM calls WHERE platform = 'room' AND state = 'joined_recording'`)) {
+      if (building.has(c.id)) continue;
+      const last = one('SELECT MAX(end_ms) AS t FROM tracks WHERE call_id = ? AND bytes > 0', c.id)?.t;
+      if (!last) continue;
+      const snap = snapAt.get(c.id) ?? (() => { try { return fs.statSync(path.join(callDir(c), 'recording.mp4')).mtimeMs; } catch { return 0; } })();
+      if (last <= snap) continue;
+      const quiet = Date.now() - last > LIVE_QUIET_MS;
+      if (!quiet && Date.now() - snap < LIVE_SNAP_MS) continue;
+      snapAt.set(c.id, Date.now());
+      compose(c.id).catch((e) => log(`live compose ${c.id}: ${e.message}`));
+    }
+  }, 20_000).unref();
 
   // Drive: every few minutes, new audio / video files in a watched folder are imported (each file once).
   const DRIVE_MS = Number(process.env.DRIVE_IMPORT_MS || 300_000);
