@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Meeting view</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html" class="on">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Meeting view</h1>
+  <p class="sub">MeetBot · one meeting to watch, read, fix and annotate. Code: <code>transcriber/public/meeting.html</code> (the screen), <code>transcriber/meetingdata.mjs</code> (media, timeline, captions, labels, notes), <code>transcriber/server.mjs</code> (routes, MCP).</p>
+
+  <iframe class="video" title="Video: Meeting view" src="assets/meeting-view.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">How the archive's wall-clock times become seconds in the video, and what each part of the screen does (about 1½ minutes).</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Part</th><th>What it does</th><th>Where</th></tr>
+    <tr><td>Video + captions</td><td>Plays <code>recording.mp4</code> with captions built from the transcript as edited, as "Speaker: text".</td><td><code>showVideo()</code>; <code>captions()</code> in <code>meetingdata.mjs</code></td></tr>
+    <tr><td>Timeline</td><td>One lane of coloured speech bars per speaker, markers for chat, joins and leaves, screen shares, bot actions, the call, labels. Hover for a tooltip; click or drag to jump.</td><td><code>drawTimeline()</code>; <code>timeline()</code> in <code>meetingdata.mjs</code></td></tr>
+    <tr><td>Transcript tab</td><td>Chat-style lines that follow the video; edit text and speaker in place.</td><td><code>renderTranscript()</code></td></tr>
+    <tr><td>Events tab</td><td>Chat, joins and leaves, screen shares, bot actions; click one to jump there.</td><td><code>renderEvents()</code></td></tr>
+    <tr><td>Labels tab</td><td>Flag the current moment with a short coloured label.</td><td><code>renderLabels()</code>; table <code>labels</code></td></tr>
+    <tr><td>Notes tab</td><td>One Markdown document per meeting, with links to moments and to areas of the frame; saves itself.</td><td><code>renderNotes()</code>; table <code>notes</code></td></tr>
+    <tr><td>Clock</td><td>Every wall-clock time maps to a second of the (possibly trimmed) recording.</td><td><code>t0()</code>, <code>clock()</code> in <code>meetingdata.mjs</code>; <code>rel()</code> in <code>meeting.html</code></td></tr>
+    <tr><td>Live</td><td>While a call or session runs, or lines are pending, the screen refreshes every 4 s.</td><td><code>poll()</code></td></tr>
+  </table>
+
+  <figure><img src="assets/shots/meeting.webp" alt="Meeting view with video, captions, timeline and transcript"><figcaption>The meeting view at 0:22: captions on the video, the timeline with speech lanes and markers, the Transcript tab following the video. Local demo with sample data: the recording is a generated test video and the demo's speech service is a stand-in that returns known text. The speakers, including the split "Meeting Room · voice 2" renamed Meera Joshi, come from the real transcriber code.</figcaption></figure>
+
+  <h2>Opening it</h2>
+  <ul>
+    <li>URL: <code>/meeting/t/meeting.html#m=&lt;call id&gt;</code>; add <code>&amp;t=&lt;seconds&gt;</code> to start at a moment. Reached from <b>Open meeting view</b> on the Transcripts screen. It works the same for bot calls, room sessions and person days, because they all write the same archive folder.</li>
+    <li>On open it loads four things at once: the meeting with its lines (<code>/api/meetings/:id</code>), <code>/media</code>, <code>/timeline</code> and <code>/labels</code>.</li>
+  </ul>
+
+  <h2>Header</h2>
+  <ul>
+    <li>Back arrow (to this meeting on the Transcripts screen), the title (the call's title, else "<i>Platform</i> meeting"), then a line with: a <b>Live</b> chip while the call or session runs, date and time, number of speakers, number of lines, "<i>m:ss</i> empty cut" when the recording was trimmed (hover explains), and "N still transcribing" while lines are pending.</li>
+    <li>Buttons: <b>Drive</b> (only once the meeting's Drive folder exists), <b>Markdown</b> (export), <b>Call</b> (the call on Live calls), <b>Who is who</b> (back to the Transcripts screen).</li>
+  </ul>
+
+  <h2>Video and captions</h2>
+  <ul>
+    <li>The video comes from the gateway: <code>../api/calls/&lt;id&gt;/file?path=recording.mp4</code>, with the file's change time added so a rebuilt recording is fetched again (<code>media()</code>).</li>
+    <li>Captions: WebVTT from <code>/api/meetings/:id/captions.vtt</code>, one cue per line with text, from its start to its end plus 0.6 s, as "Speaker: text". They are rebuilt when you edit a line.</li>
+    <li>No recording yet: an online call says "Recording comes when the call ends"; a live room or person session says the recording so far comes shortly (the gateway puts it together a minute after the devices go quiet, and every 15 minutes while they stream: <code>LIVE_QUIET_MS</code> 60 000, <code>LIVE_SNAP_MS</code> 900 000 in <code>gateway/rooms.mjs</code>). A finished meeting without a recording says so, with the reason when nobody joined; transcript, events and notes still work.</li>
+  </ul>
+
+  <h2>Timeline</h2>
+  <ul>
+    <li>Lanes: one per speaker who has text, 8 px apart, bars as long as each line, in the speaker's colour. Markers: chat (blue), screen share (violet), join and leave (grey), bot actions (green), call start and end, labels (their colour).</li>
+    <li>Hovering shows the time and the nearest label or event (within 1.2 % of the length), else the line being spoken. Click or drag to scrub. With the timeline focused, ← and → move 5 s.</li>
+    <li>Legend below: the marker kinds, the speakers, and the keys <kbd>Space</kbd> play, <kbd>←</kbd> <kbd>→</kbd> 5 s.</li>
+  </ul>
+
+  <h2>The clock: wall time → seconds in the video</h2>
+  <ul>
+    <li>Everything in the archive carries wall-clock milliseconds. The recording's start <code>t0</code> is, in order: <code>meetings.recording_start_ms</code>, <code>call.json</code>'s <code>recording_start_ms</code> (Attendee's first frame), <code>joined_at</code>, the meeting start, <code>created_at</code> (<code>t0()</code>).</li>
+    <li>If <code>trim.json</code> lists kept pieces (<code>{from_ms, to_ms, at}</code>), a time maps through them; a time inside a cut stretch maps to where the recording resumes (<code>clock()</code>, and <code>rel()</code> in the page).</li>
+  </ul>
+
+  <h2>Sidebar tabs</h2>
+  <table>
+    <tr><th>Tab</th><th>What you can do</th></tr>
+    <tr><td>Transcript (count)</td><td>Lines as chat bubbles with avatar, speaker menu ("+ new person…" too), time chip (click to jump), text. <b>Follow the video</b> switch keeps the current line centred. Click text to edit: Enter saves, Shift+Enter is a new line, Esc cancels. Pending lines show "transcribing…". Hover the speaker to see how it was chosen.</td></tr>
+    <tr><td>Events (count)</td><td>Each event with icon, time and text: "MeetBot started recording", "<i>name</i> joined / left", chat messages, "started sharing the screen" / "stopped sharing", "MeetBot speak: …", "call ended". Click or Enter jumps there.</td></tr>
+    <tr><td>Labels (count)</td><td>"Label this moment… (Enter)" box, 6 colour swatches plus a custom colour, <b>Add at m:ss</b> (the current time, to 0.1 s). Each label: time chip (jump), text (edit in place), who made it (<code>owner</code> or <code>mcp</code>), delete with an <b>Undo</b> toast.</td></tr>
+    <tr><td>Notes</td><td><b>Edit</b> / <b>Preview</b>. Edit has Heading, Bold, Bullet list and Checklist buttons, <b>Link moment</b> (inserts <code>[m:ss](#t=SECONDS)</code>) and <b>Link area</b> (pauses, you drag a box on the video, Esc cancels; inserts <code>[m:ss · area](#t=SECONDS&amp;box=x,y,w,h)</code>, x, y, w, h as fractions 0–1 of the frame). Saves 0.7 s after you stop typing ("Saving…" → "Saved"). Preview renders headings, bullets, bold, italics, code, web links, checkboxes you can tick (saved), and moment links that jump the video and outline the area.</td></tr>
+  </table>
+
+  <figure><img src="assets/shots/meeting-notes.webp" alt="Notes tab in preview"><figcaption>Notes in Preview: moment links (0:24, 0:38) and an area link ("the samples"). Local demo with sample data.</figcaption></figure>
+  <figure><img src="assets/shots/meeting-view-labels.webp" alt="Labels tab"><figcaption>Labels: two labels as flags on the timeline and in the list. Local demo.</figcaption></figure>
+  <figure><img src="assets/shots/meeting-view-events.webp" alt="Events tab"><figcaption>Events: joins, chat, screen share, a bot action, call end. Local demo.</figcaption></figure>
+
+  <h2>Keys</h2>
+  <p><kbd>Space</kbd> play or pause, <kbd>←</kbd> / <kbd>→</kbd> 5 s back or forward (not while typing, and not with ⌘ or Ctrl held), <kbd>Esc</kbd> cancels drawing an area, <kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> / <kbd>/</kbd> opens the search palette (<code>shared/ui.js</code>).</p>
+
+  <h2>Live meetings</h2>
+  <p>While the meeting is live or has pending lines and the tab is visible, <code>poll()</code> reloads the meeting every 4 s (and on returning to the tab): the transcript, timeline and captions update, the media info is checked again on state change or every 30 s, so a room's "recording so far" appears without a reload.</p>
+
+  <h2>Data and interfaces</h2>
+  <ul>
+    <li>Tables in <code>transcriber.db</code> (<code>meetingData()</code>): <code>labels</code> (<code>id, meeting_id, t, dur, text, color, by, created_at, updated_at</code>) and <code>notes</code> (<code>meeting_id, markdown, updated_at, by</code>). A label added through the API without a colour gets <code>#f5a524</code>.</li>
+    <li>REST: <code>GET /api/meetings/:id/media</code> (<code>t0</code>, <code>segments</code>, <code>removed_s</code>, <code>dropped</code>, <code>recording</code>, <code>version</code>, <code>title</code>, <code>url</code>, <code>platform</code>, <code>calendar_event_id</code>, <code>state</code>, <code>drive</code>), <code>GET …/timeline</code>, <code>GET …/captions.vtt</code>, <code>GET|POST …/labels</code>, <code>GET|PUT …/notes {markdown}</code>, <code>PATCH|DELETE /api/labels/:id</code>.</li>
+    <li>MCP (<code>/meeting/t/mcp</code>): <code>get_timeline</code> (media, events, labels), <code>get_notes</code>, <code>set_notes</code> (replaces the notes), <code>add_label</code> (<code>t</code>, <code>text</code>, optional <code>dur</code>, <code>color</code>). On the gateway MCP, <code>get_frame</code> returns a JPEG of the recording at any second (e.g. to read a shared screen).</li>
+  </ul>
+
+  <h2>Known limits</h2>
+  <ul>
+    <li>A label's <code>dur</code> is stored and accepted by the API but the screen only draws a point.</li>
+    <li>Notes are one document per meeting, replaced whole on every save; no version history (lines have history, notes do not).</li>
+    <li>The Markdown preview is a small built-in renderer: headings up to level 3, lists, bold, italics, code, links. No tables or numbered lists.</li>
+  </ul>
+
+</main>
+</body>
+</html>

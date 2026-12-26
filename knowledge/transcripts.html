@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcripts</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html" class="on">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Transcripts</h1>
+  <p class="sub">MeetBot · how speech becomes text with known speakers, and the screens to fix it. Code: <code>transcriber/server.mjs</code>, <code>embedder/server.py</code>, <code>transcriber/public/transcript.html</code>, <code>transcriber/drive.mjs</code>.</p>
+
+  <iframe class="video" title="Video: Transcripts" src="assets/transcripts.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">One sentence's WAV travels through the speech service and the speaker match, then lands in the editor (about 1½ minutes).</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Part</th><th>What it does</th><th>Where</th></tr>
+    <tr><td>Archive watcher</td><td>Every 3 s, reads new lines of <code>utterances.jsonl</code> in each call folder and queues one transcript line per WAV.</td><td><code>scan()</code>, <code>work()</code> in <code>transcriber/server.mjs</code></td></tr>
+    <tr><td>Speech-to-text</td><td>Local by default: cut at pauses, tell English from Indian languages, Whisper for English, IndicConformer for Indian languages, Gemma 4 when IndicConformer comes out thin. Sarvam (paid) as an option.</td><td><code>transcribe()</code> in <code>embedder/server.py</code>; <code>stt()</code> in <code>transcriber/server.mjs</code></td></tr>
+    <tr><td>Speakers</td><td>A voiceprint per line; matched to people known across meetings by platform name and voice; one shared account can be split into several voices.</td><td><code>participantDefault()</code>, <code>assignSpeaker()</code></td></tr>
+    <tr><td>History</td><td>Every text change, speaker change, rename and merge is written to <code>history</code>.</td><td><code>editLine()</code>, <code>renameSpeaker()</code>, <code>mergeSpeaker()</code>, <code>processLine()</code></td></tr>
+    <tr><td>Transcripts screen</td><td>Meeting list, Who is who, the line editor, play a line, history, retry, Re-transcribe, export.</td><td><code>transcriber/public/transcript.html</code> at <code>/meeting/t/</code></td></tr>
+    <tr><td>Speakers screen</td><td>Rename and merge people; lines, meetings, voice samples, last heard.</td><td>same file, <code>#s</code></td></tr>
+    <tr><td>Search</td><td>Lines that contain the typed text, across all meetings.</td><td><code>search()</code>; <code>⌘K</code> palette in <code>shared/ui.js</code></td></tr>
+    <tr><td>Drive archive</td><td>Every 5 min, copies finished meetings to the bot's Google Drive.</td><td><code>transcriber/drive.mjs</code></td></tr>
+  </table>
+
+  <h2>1. From the archive to a queue of lines</h2>
+  <ul>
+    <li>The gateway writes one WAV per sentence per person into <code>archive/&lt;folder&gt;/audio/&lt;participant&gt;/&lt;start-ms&gt;.wav</code> and a line in <code>utterances.jsonl</code> (<code>closeUtt()</code> in <code>gateway/server.mjs</code>). A sentence ends after 0.7 s below the loudness threshold or at 25 s; pieces shorter than 0.4 s are dropped (<code>SIL_MS</code>, <code>MAX_MS</code>, <code>MIN_MS</code>, <code>RMS_ON = 350</code>).</li>
+    <li><code>scan()</code> (<code>transcriber/server.mjs</code>) creates a <code>meetings</code> row for each folder with a <code>call.json</code>, keeps title, state, start and end in step, maps each participant to its platform name (<code>meeting_speakers</code>), and reads only the new bytes of <code>utterances.jsonl</code> (offset kept in <code>meetings.utt_offset</code>). Each new WAV becomes a <code>lines</code> row with status <code>pending</code>.</li>
+    <li><code>work()</code> runs every 3 s. It takes lines in start order that are <code>pending</code>, or <code>failed</code> with fewer than 3 tries. Each try adds 1 to <code>tries</code>; an error sets <code>failed</code> and keeps the message in <code>error</code>.</li>
+    <li>Line statuses: <code>pending</code> → <code>done</code> (text found), <code>empty</code> (no text), or <code>failed</code> (error, retried up to 3 times in total).</li>
+    <li><b>Waiting for calls.</b> With local models, nothing is transcribed while any online call (not a room or person session) updated in the last 3 hours is still live, so the bots keep their memory. <code>STT_DURING_CALLS=true</code> turns this off. Room and person sessions are transcribed while they run.</li>
+  </ul>
+
+  <h2>2. Speech-to-text (local, in the speech service)</h2>
+  <p>The transcriber posts the WAV to <code>POST /transcribe</code> on the embedder (<code>stt()</code>). It sends no language, so the embedder decides. <code>transcribe()</code> in <code>embedder/server.py</code>, with <code>STT_PIPELINE=hybrid</code> (default):</p>
+  <ol>
+    <li><b>Cut at pauses.</b> Lines longer than 3 s are cut by Silero VAD (pauses ≥ 250 ms, 120 ms padding) into pieces of at most <code>STT_MAX_PIECE</code> = 25 s; pieces under 0.25 s are dropped (<code>pieces()</code>). If the VAD hears no speech, the whole line still goes to IndicConformer, but never to Gemma (it would invent text).</li>
+    <li><b>English or Indian?</b> SpeechBrain VoxLingua107 scores each piece. English only when its probability is over 0.5 and higher than all Indian languages together (<code>is_english()</code>); otherwise the piece is taken as <code>STT_INDIC_DEFAULT</code> (default <code>gu</code>, Gujarati).</li>
+    <li><b>English</b> → faster-whisper <code>WHISPER_MODEL</code> (default <code>small</code>, int8, CPU, beam 3). <b>Indian</b> → AI4Bharat IndicConformer 600M (<code>IC_MODEL</code>, default a public copy of the gated repo) with the RNNT decoder, and the CTC decoder when RNNT returns nothing (<code>indic_text()</code>).</li>
+    <li><b>Gemma 4 when the text is thin.</b> When IndicConformer gives fewer than <code>STT_GEMMA_DENSITY</code> = 4 characters per second of audio, and the Gemma server at <code>GEMMA_URL</code> answers its <code>/health</code>, Gemma 4 E2B transcribes the piece instead (<code>gemma_text()</code>, an OpenAI-style <code>/v1/chat/completions</code> call to llama.cpp, temperature 0, repeat guard). Answers that echo the instruction are thrown away; letters outside the language's script are removed. Without <code>GEMMA_URL</code> steps 1–3 still run.</li>
+  </ol>
+  <p>The answer is <code>{text, lang, engine, pieces}</code>; <code>engine</code> names what was used (for example <code>indicconformer/rnnt+gemma</code>). Other pipelines: <code>indic</code>, <code>gemma</code>, <code>whisper</code>. Optional clean-up before STT: <code>STT_DENOISE</code> (default <code>none</code>; the code comment says DeepFilterNet and WPE made the benchmark worse). Models load on first use and are dropped after <code>IDLE_SEC</code> = 600 s idle (<code>_reaper()</code>); compose caps the container at 5 GB and 6 threads (<code>compose.yaml</code>).</p>
+  <p><b>Sarvam instead.</b> <code>STT_ENGINE=sarvam</code> sends the WAV to <code>api.sarvam.ai/speech-to-text</code> with <code>STT_MODEL</code> (default <code>saaras:v4</code>), <code>STT_LANG</code> (default <code>unknown</code>) and, for <code>saaras:v3</code> models, <code>STT_MODE</code> (default <code>codemix</code>); at most about one request per 1.1 s. Needs <code>SARVAM_API_KEY</code>.</p>
+  <p>Why this pipeline: <code>bench/README.md</code> (the benchmark tables and scripts in <code>bench/</code>).</p>
+
+  <h2>3. Speakers: who said it</h2>
+  <p>Before the text, each line's WAV goes to <code>POST /embed</code> (SpeechBrain ECAPA, a 192-number voiceprint, normalised). <code>processLine()</code> then calls <code>assignSpeaker()</code>:</p>
+  <ol>
+    <li><b>The participant's main speaker</b> (<code>participantDefault()</code>, decided once per participant per meeting and stored in <code>meeting_speakers</code>):
+      <ul>
+        <li>a known speaker with the same name as the platform name, if that speaker has no voiceprint yet or the voice matches it by at least 0.45 → method <code>name</code>;</li>
+        <li>else the best voice among speakers with at least 3 voice samples, if it scores at least <code>VOICE_MATCH</code> = 0.72 → method <code>voice</code>;</li>
+        <li>else a new speaker named after the platform name (or "Speaker N") → method <code>new</code>.</li>
+      </ul></li>
+    <li><b>Several people on one account.</b> Lines shorter than <code>MIN_SPLIT_MS</code> = 1.5 s, or without a voiceprint, keep the main speaker. Otherwise the line is compared with the voices already heard on that participant in this meeting (plus the main speaker's voiceprint):
+      <ul>
+        <li>best match ≥ <code>VOICE_SAME</code> = 0.5 → that voice (<code>same voice</code>);</li>
+        <li>else a person known from other meetings ≥ 0.72 → that person (<code>known voice</code>);</li>
+        <li>else best match &lt; <code>VOICE_SPLIT</code> = 0.3 → a new speaker "<i>name</i> · voice N" (<code>new voice</code>);</li>
+        <li>in between → the main speaker (<code>participant (unsure)</code>).</li>
+      </ul></li>
+    <li>How it was decided and the score are saved in <code>lines.voice</code> and shown when you hover the speaker in the editor.</li>
+    <li><b>Voiceprints learn.</b> Every assigned line adds its voiceprint to the speaker's running average (<code>addToCentroid()</code>, weight capped at 200 samples). Moving a line to another speaker, or mapping a participant in Who is who, teaches the new speaker too.</li>
+  </ol>
+
+  <figure><img src="assets/shots/transcript.webp" alt="Transcripts screen with Who is who and the line editor"><figcaption>The Transcripts screen: meeting list, Who is who, the transcript lines. Local demo with sample data: the demo's speech service is a stand-in that returns known text, but the speaker assignment is the real transcriber code. It split the shared "Meeting Room" account into a second voice, "Meeting Room · voice 2", which was then renamed Meera Joshi.</figcaption></figure>
+
+  <h2>4. The Transcripts screen (<code>/meeting/t/</code>)</h2>
+  <table>
+    <tr><th>Element</th><th>What it does</th></tr>
+    <tr><td>Meetings list (left)</td><td>Newest first (up to 200), filter box, per meeting: date, number of lines, "N pending" and "N failed" chips, the speakers. Enter or Space opens one.</td></tr>
+    <tr><td>Title</td><td>Click and type to name the meeting (Enter saves; <code>PATCH /api/meetings/:id</code>). Empty shows "<i>platform</i> meeting · <i>date</i>".</td></tr>
+    <tr><td>Open meeting view</td><td>Goes to the <a href="meeting-view.html">Meeting view</a>.</td></tr>
+    <tr><td>Call</td><td>Goes to the call on Live calls.</td></tr>
+    <tr><td>Re-transcribe</td><td>After a confirm, sends every line that nobody edited back to <code>pending</code>; the old text stays in each line's history (<code>retranscribe()</code>).</td></tr>
+    <tr><td>Markdown · Text · JSON</td><td>Export (<code>/api/meetings/:id/export?format=</code>). Markdown and Text merge consecutive lines of the same speaker, with <code>mm:ss</code> times from the meeting start; JSON has every line with ids (<code>transcriptText()</code>).</td></tr>
+    <tr><td>Who is who</td><td>Each account in the call → a person. Pick a known speaker or "+ new person…". Moves the participant's un-edited lines of its main voice; other voices on the same account keep theirs (<code>setParticipant()</code>). Shows how it was decided (<code>name</code>, <code>voice</code>, <code>new</code>, <code>manual</code>) and the score.</td></tr>
+    <tr><td>Transcript lines</td><td>Time (click to hear that line's WAV), speaker menu (pick someone, or "+ new person…"), text. Click the text to edit: Enter saves, Esc cancels. Edited lines are marked. A <code>pending</code> line shows "transcribing…" and cannot be edited; a failed line shows its error and a Retry button.</td></tr>
+    <tr><td>History</td><td>The clock button under a line lists its changes: when, by whom (owner, <code>mcp</code>, or <code>transcriber (engine)</code>), field, old → new.</td></tr>
+    <tr><td>Auto refresh</td><td>Every 5 s while lines are pending or the call has not ended, unless you are typing or a dialog is open.</td></tr>
+  </table>
+
+  <figure><img src="assets/shots/speakers.webp" alt="Speakers screen"><figcaption>Speakers: name (edit in place), lines, meetings, voice samples, last heard, Merge into… Local demo with sample data.</figcaption></figure>
+
+  <h2>5. Speakers, search and history</h2>
+  <ul>
+    <li><b>Speakers screen</b> (<code>/meeting/t/#s</code>, "Speakers" in the top bar): every speaker not merged away, newest heard first. Rename in place. <i>Merge into…</i> asks to confirm, then moves all lines and participant mappings and combines the voiceprints; the merged entry stays in the table with <code>merged_into</code> set (<code>mergeSpeaker()</code>).</li>
+    <li><b>Search</b>: <code>⌘K</code> or <code>Ctrl+K</code> (also <code>/</code>) opens the command palette from <code>shared/ui.js</code> (jump to Calendar, Transcripts, Live calls, Rooms, People, Speakers, or search). Search finds lines whose text contains the whole query (SQL <code>LIKE</code>), newest first, at most 50, and highlights the words.</li>
+    <li><b>History table</b> rows: <code>text</code> and <code>speaker</code> changes per line, <code>speaker_name</code> renames and <code>merge</code> per speaker.</li>
+  </ul>
+
+  <figure><img src="assets/shots/search.webp" alt="Command palette"><figcaption>The ⌘K palette. Local demo.</figcaption></figure>
+
+  <h2>6. Google Drive archive (<code>transcriber/drive.mjs</code>)</h2>
+  <ul>
+    <li>Runs 20 s after start and then every <code>DRIVE_SYNC_MS</code> (default 5 min), only when the Google service account is set up (<code>googleReady()</code> in <code>shared/google.mjs</code>: key at <code>GOOGLE_SA_FILE</code>, default <code>/google/sa.json</code>, acting as <code>GOOGLE_BOT_EMAIL</code>).</li>
+    <li>Takes the 50 newest meetings that have ended (<code>ended</code> or <code>fatal_error</code>), have no pending lines and are not test calls (<code>test://</code> links).</li>
+    <li>Folder: <code>&lt;DRIVE_ROOT&gt;/&lt;YYYY-MM-DD HH:MM UTC&gt; · &lt;title&gt; (&lt;call id&gt;)/</code> in the bot's My Drive (<code>DRIVE_ROOT</code> default <code>MeetBot</code>). With <code>DRIVE_SHARE_WITH</code> the root folder is shared once as writer, with an email.</li>
+    <li>Files: <code>recording.mp4</code> (again only when the file is newer than the last upload, e.g. a rebuilt room recording), <code>trim.json</code> (if present), <code>transcript.md</code>, <code>transcript.json</code>, <code>notes.md</code>, <code>labels.json</code>, <code>chat.jsonl</code>, <code>events.jsonl</code>, <code>participants.json</code>. Each is re-uploaded only when its SHA-1 changed (<code>drive_files</code>).</li>
+    <li>Seen in the app as a <b>Drive</b> button in the meeting view once the folder exists. Status and "run now": <code>GET|POST /api/drive</code> (no button).</li>
+  </ul>
+
+  <h2>7. Interfaces</h2>
+  <p>REST (<code>/meeting/t/api</code>): <code>GET /api/meetings</code>, <code>GET|PATCH /api/meetings/:id</code>, <code>…/export?format=md|txt|json</code>, <code>POST …/participants/:uuid {speaker_id | name}</code>, <code>POST …/retranscribe</code>, <code>PATCH /api/lines/:id {text, speaker_id | speaker_name}</code>, <code>POST /api/lines/:id/retry</code>, <code>POST /api/lines/retry_failed</code> (no button), <code>GET /api/lines/:id/history</code>, <code>GET /api/lines/:id/audio</code>, <code>GET /api/speakers</code>, <code>PATCH /api/speakers/:id {name}</code>, <code>POST /api/speakers/:id/merge {into}</code>, <code>GET /api/search?q=</code>, <code>GET /healthz</code> (version, pending lines).</p>
+  <p>MCP (<code>/meeting/t/mcp</code>): <code>list_meetings</code>, <code>get_transcript</code> (md / txt / json), <code>search_transcripts</code>, <code>list_speakers</code>, <code>rename_speaker</code>, <code>merge_speakers</code>, <code>edit_line</code>, <code>set_meeting_title</code> (and the meeting-view tools on that page). Changes from MCP are recorded with <code>by = mcp</code>.</p>
+
+  <h2>8. Settings</h2>
+  <table>
+    <tr><th>Setting</th><th>Default</th><th>Read in</th></tr>
+    <tr><td><code>STT_ENGINE</code></td><td><code>local</code> (or <code>sarvam</code>)</td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>STT_DURING_CALLS</code></td><td>off (wait for calls to end)</td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>VOICE_MATCH</code> · <code>VOICE_SAME</code> · <code>VOICE_SPLIT</code> · <code>MIN_SPLIT_MS</code></td><td>0.72 · 0.5 · 0.3 · 1500</td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>STT_MODEL</code> · <code>STT_LANG</code> · <code>STT_MODE</code> · <code>SARVAM_API_KEY</code></td><td><code>saaras:v4</code> · <code>unknown</code> · <code>codemix</code> · none</td><td><code>transcriber/server.mjs</code> (Sarvam only)</td></tr>
+    <tr><td><code>STT_PIPELINE</code></td><td><code>hybrid</code></td><td><code>embedder/server.py</code></td></tr>
+    <tr><td><code>GEMMA_URL</code> · <code>STT_GEMMA_DENSITY</code> · <code>STT_MAX_PIECE</code></td><td>none · 4 · 25</td><td><code>embedder/server.py</code></td></tr>
+    <tr><td><code>WHISPER_MODEL</code> · <code>IC_MODEL</code> · <code>STT_INDIC_DEFAULT</code></td><td><code>small</code> · public IndicConformer copy · <code>gu</code></td><td><code>embedder/server.py</code></td></tr>
+    <tr><td><code>STT_DENOISE</code> · <code>DF_ATTEN_DB</code> · <code>THREADS</code> · <code>IDLE_SEC</code></td><td><code>none</code> · 30 · 4 (compose sets 6) · 600</td><td><code>embedder/server.py</code></td></tr>
+    <tr><td><code>DRIVE_SYNC_MS</code> · <code>DRIVE_ROOT</code> · <code>DRIVE_SHARE_WITH</code></td><td>300000 · <code>MeetBot</code> · none</td><td><code>transcriber/drive.mjs</code></td></tr>
+  </table>
+
+  <h2>Known limits</h2>
+  <ul>
+    <li>Transcripts arrive after online calls end unless <code>STT_DURING_CALLS=true</code>.</li>
+    <li>Search matches the whole typed phrase, not separate words.</li>
+    <li>Retry-all-failed and Drive status/run have an API but no button.</li>
+    <li>Speaker splitting depends on clean audio; lines under 1.5 s are never split.</li>
+    <li>The transcriber's <code>package.json</code> description still says "Sarvam speech-to-text"; the comment at the top of <code>server.mjs</code> still names the old <code>/transcript</code> path.</li>
+  </ul>
+
+</main>
+</body>
+</html>

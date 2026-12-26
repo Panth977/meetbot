@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build test deploy</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html" class="on">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Build, test, deploy</h1>
+  <p class="sub">MeetBot · how the product is set up on a server, built, checked and shipped. Every script named here is in this repository; each step below says what the script really does.</p>
+
+  <iframe class="video" title="Video: Build, test, deploy" src="assets/build-test-deploy.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">From the Mac to the devbox: prepare, rsync, patch, build, up; then what the two tests check.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Step</th><th>Command</th><th>What it does</th></tr>
+    <tr><td>Copy shared code</td><td><code>sh prepare.sh</code></td><td>Copies <code>shared/kit.mjs</code>, <code>google.mjs</code>, <code>ui.css</code>, <code>ui.js</code> into both services and <code>qrcode.js</code> into the gateway. Must run before any build.</td></tr>
+    <tr><td>Patch Attendee</td><td><code>sh patches/attendee.sh</code></td><td>Seven idempotent edits to the Attendee checkout (see Stack).</td></tr>
+    <tr><td>Build</td><td><code>docker build -t meetbot-attendee:local attendee</code>, <code>docker compose build</code></td><td>Images <code>meetbot-attendee:local</code>, <code>meetbot-gateway:local</code>, <code>meetbot-transcriber:local</code>, <code>meetbot-embedder:local</code>.</td></tr>
+    <tr><td>Run</td><td><code>docker compose up -d</code></td><td>Ten services of compose project <code>meetbot</code>.</td></tr>
+    <tr><td>First-time data</td><td><code>sh bootstrap.sh</code></td><td>Attendee migrations, user, project, API key into <code>.env</code>, S3 bucket.</td></tr>
+    <tr><td>Deploy</td><td><code>./deploy.sh [service…]</code></td><td>From the Mac: prepare, rsync to the server, patch, build, up, print status.</td></tr>
+    <tr><td>Test</td><td><code>node tests/e2e-meet.mjs</code>, <code>sh tests/two-voices.sh</code></td><td>Both run on the server against the live stack; no unit tests, no CI.</td></tr>
+  </table>
+
+  <h2>Requirements</h2>
+  <ul>
+    <li>A Linux x86-64 server with Docker and Compose v2. The Attendee image is amd64 (Zoom's Linux SDK is x86 only). The embedder container is capped at 5 GB (<code>compose.yaml</code>, <code>mem_limit: 5g</code>); each bot is a headless Chrome in the worker, which runs 3 at a time (<code>celery … --concurrency 3</code>, <code>shm_size: 1gb</code>).</li>
+    <li>A reverse proxy with TLS on the external docker network <code>edge</code> (<code>EDGE_NETWORK</code>). <code>examples/Caddyfile</code> routes <code>/bot_sso/*</code> to Attendee, <code>/meeting/t/*</code> to the transcriber (:8081) and <code>/meeting/*</code> to the gateway (:8080, request body up to 60 MB), with streaming (<code>flush_interval -1</code>).</li>
+    <li>Optional: an NVIDIA GPU for Gemma (<code>speech-gpu/setup.sh</code>), a Google Workspace bot user and a service account (Meet sign-in, Calendar, Drive), a Microsoft 365 bot login (Teams), a Zoom Marketplace app.</li>
+  </ul>
+
+  <h2>First setup on a server</h2>
+  <pre>git clone https://github.com/Panth977/meetbot &amp;&amp; cd meetbot
+git clone https://github.com/attendee-labs/attendee attendee
+sh patches/attendee.sh
+docker build -t meetbot-attendee:local attendee
+cp .env.example .env &amp;&amp; chmod 600 .env    # fill in the secrets
+docker network create edge
+sh prepare.sh
+docker compose up -d --build
+sh bootstrap.sh</pre>
+  <h3>What each setup script does</h3>
+  <table>
+    <tr><th>Script</th><th>Does</th></tr>
+    <tr><td><code>prepare.sh</code> (10 lines)</td><td>For <code>gateway</code> and <code>transcriber</code>: copies <code>shared/kit.mjs</code> and <code>shared/google.mjs</code> into the service, <code>shared/ui.css</code> and <code>ui.js</code> into its <code>public/</code>; copies <code>shared/qrcode.js</code> into <code>gateway/public/</code>. The copies are git-ignored (<code>.gitignore</code> lines 1–9).</td></tr>
+    <tr><td><code>bootstrap.sh</code> + <code>bootstrap.py</code></td><td>Runs <code>manage.py migrate</code> in the <code>app</code> container; runs <code>bootstrap.py</code> in the Django shell, which creates the user <code>meetbot@localhost</code>, its project "MeetBot", a Sarvam credential when <code>SARVAM_API_KEY</code> is set, Zoom OAuth credentials when <code>ZOOM_CLIENT_ID/SECRET</code> are set, and an API key "meetbot-cli" if none exists. A new key is written into <code>.env</code> as <code>ATTENDEE_API_KEY</code> and the gateway is recreated. Finally creates the S3 bucket <code>recordings</code> in SeaweedFS. Uses GNU <code>sed -i</code> (Linux).</td></tr>
+    <tr><td><code>google-login.sh &lt;bot email&gt;</code></td><td>Makes a self-signed SAML certificate in <code>data/sso/</code> (10 years) once, registers the Workspace user as Attendee's Google Meet bot login (deactivating others), sets <code>GOOGLE_LOGIN=true</code> in <code>.env</code>, recreates the gateway, and prints the sign-in / sign-out URLs and certificate path for the Workspace Legacy SSO profile.</td></tr>
+    <tr><td><code>speech-gpu/setup.sh</code></td><td>Downloads llama.cpp release <code>b12948</code> (CUDA 12.8) and Gemma 4 E2B <code>Q5_K_M</code> + its <code>mmproj Q8_0</code> (~5 GB) into <code>data/llama</code>, writes the systemd user service <code>meetbot-gemma</code> (<code>llama-server … -ngl 99 -c 4096 --parallel 1</code>) listening only on the <code>meetbot_meetbot</code> docker network's gateway address, port 8095, starts it, waits for <code>/health</code> and prints the <code>GEMMA_URL</code> to put in <code>.env</code>. Needs <code>nvidia-smi</code> and <code>loginctl enable-linger</code>.</td></tr>
+    <tr><td><code>patches/attendee.sh</code></td><td>Re-run after every Attendee update. Edits the checkout: <code>ws://</code> allowed on the private network, optional cookie or persistent-profile Meet sign-in (off), <code>SITE_DOMAIN</code> from the environment, click through Google's sign-in speedbumps.</td></tr>
+  </table>
+
+  <h2>Build</h2>
+  <table>
+    <tr><th>Image</th><th>Dockerfile</th><th>Contents</th></tr>
+    <tr><td><code>meetbot-gateway:local</code></td><td><code>gateway/Dockerfile</code></td><td><code>node:24-bookworm-slim</code> + ffmpeg; <code>npm install --omit=dev</code> (only <code>ws</code>); copies <code>kit.mjs google.mjs calendar.mjs rooms.mjs trim.mjs server.mjs</code> and <code>public/</code>.</td></tr>
+    <tr><td><code>meetbot-transcriber:local</code></td><td><code>transcriber/Dockerfile</code></td><td><code>node:24-bookworm-slim</code>, no dependencies; copies <code>kit.mjs google.mjs meetingdata.mjs drive.mjs server.mjs</code> and <code>public/</code>.</td></tr>
+    <tr><td><code>meetbot-embedder:local</code></td><td><code>embedder/Dockerfile</code></td><td><code>python:3.11-slim</code> + espeak-ng, libsndfile; CPU torch; SpeechBrain, faster-whisper, transformers, onnxruntime, kokoro-onnx, silero-vad, noisereduce, nara_wpe; the DeepFilterNet 0.5.6 binary. Models download on first use into <code>data/models</code>.</td></tr>
+    <tr><td><code>meetbot-attendee:local</code></td><td>Attendee's own</td><td>Built from the patched checkout; used by <code>app</code>, <code>worker</code>, <code>scheduler</code>, <code>streamer</code>.</td></tr>
+  </table>
+  <p>No bundler, no transpiler, no linter or formatter config in the repository. Node 24 is needed for the built-in <code>node:sqlite</code>.</p>
+
+  <h2>Deploy (how the live devbox is updated)</h2>
+  <p><code>deploy.sh</code> (11 lines), run on the Mac from the repository root:</p>
+  <ol>
+    <li><code>HOST=${DEPLOY_HOST:-devbox}</code>, <code>DIR=${DEPLOY_DIR:-srv/meetbot}</code>.</li>
+    <li><code>sh prepare.sh</code>.</li>
+    <li><code>rsync -az --delete</code> the folder to <code>$HOST:$DIR/</code>, excluding <code>.env</code>, <code>attendee</code>, <code>data</code>, <code>archive</code>, <code>build.log</code>, <code>.git</code>. <b>Note</b>: <code>local/</code> (git-ignored personal notes) is not excluded, so it is copied to the server too; and files deleted locally are deleted on the server.</li>
+    <li>On the server: <code>sh patches/attendee.sh &amp;&amp; docker compose build $* &amp;&amp; docker compose up -d $*</code>, then <code>docker compose ps</code> as a table.</li>
+  </ol>
+  <p>It deploys the working tree as it is, committed or not; nothing checks git. The Attendee image is not rebuilt by <code>deploy.sh</code>: after an Attendee update, rebuild <code>meetbot-attendee:local</code> on the server by hand.</p>
+
+  <h2>Tests</h2>
+  <table>
+    <tr><th>Test</th><th>What it really does</th><th>Needs</th></tr>
+    <tr><td><code>tests/e2e-meet.mjs</code> (84 lines)</td><td>A Chromium on the server, driven over CDP (<code>/opt/cdp-tools/cdp.mjs</code>, signed in to Google), opens <code>meet.google.com/new</code> as host; MeetBot sends two bots ("MeetBot Notetaker", and "MeetBot Speaker" with <code>record: false</code>); the host admits them; the Speaker says an English line and a Hindi line; the Notetaker posts a chat message; both leave; the host leaves. It throws if a bot reaches <code>fatal_error</code> or is not admitted in time. It does not check the archive or transcript: its header says to check those by hand. The header also mentions "image", but no image is sent.</td><td>The live stack, <code>.env</code> (reads <code>PUBLIC_HOST</code>, <code>MEETBOT_TOKEN</code>), the CDP tool, a Google sign-in</td></tr>
+    <tr><td><code>tests/two-voices.sh</code> (33 lines)</td><td>Makes 6 lines with two Kokoro voices through the embedder's <code>/tts</code>, writes them as one participant "Meeting Room" into a new archive folder, and prints the call id. The transcriber then splits the speakers; the result is checked by hand (each utterance carries the true voice in a <code>truth</code> field).</td><td>The live stack (<code>docker compose exec embedder</code>), ffmpeg</td></tr>
+    <tr><td><code>bench/</code></td><td>The speech-to-text benchmark: <code>run.py</code> (an engine on a set), <code>llama_run.py</code> (Gemma via llama-server), <code>engines.py</code>, <code>hyb.py</code>, <code>score.py</code>. The test sets (<code>set/&lt;name&gt;.json</code> + WAVs) are not in the repository, so it cannot be rerun from a clone.</td><td>Python venv with the models</td></tr>
+  </table>
+  <p>No unit tests, no test script in <code>gateway/package.json</code> or <code>transcriber/package.json</code>, no CI (no <code>.github/</code>).</p>
+
+  <h2>Run it locally (how this document's screenshots were made)</h2>
+  <p>The gateway and transcriber start on a Mac with Node 22.13+ outside Docker: <code>DB_PATH</code>, <code>ARCHIVE_DIR</code> and <code>EMBEDDER_URL</code> pointed at a scratch folder, <code>npm install</code> in <code>gateway/</code> for <code>ws</code>, and <code>prepare.sh</code> run first. Without Attendee no call can be joined, and without the embedder nothing is transcribed; for the screenshots a stand-in speech service and sample data were used. This is not a supported mode of the product.</p>
+
+  <h2>Git and folders</h2>
+  <table>
+    <tr><th>Folder</th><th>State (2026-12-26)</th></tr>
+    <tr><td>this repository (<code>devbox/</code>)</td><td>Branch <code>main</code>, tracking <code>origin/main</code> (github.com/Panth977/meetbot): 14 product commits (2026-12-03 to 2026-12-11, last <code>2f1da51</code>), then the setup baseline adding <code>knowledge/</code> and <code>CLAUDE.md</code>, tagged <code>v0.1.0</code>. A release commits on <code>main</code>, tags <code>v&lt;version&gt;</code> and pushes the branch and the tag; deploying stays with the owner. Branch <code>sso-oidc</code> (local and remote) has 1 commit, <code>60ca600</code> 2026-12-05 "Single sign-on (OpenID Connect), set up by the admin in the app", not merged. Untracked: <code>gateway/oidc.mjs</code>. Git-ignored: <code>local/</code>, <code>.env</code>, <code>data/</code>, <code>archive/</code>, <code>node_modules/</code>, the <code>prepare.sh</code> copies.</td></tr>
+    <tr><td><code>MeetBot/</code> (the folder around <code>devbox/</code>)</td><td>Not a git repository. Holds <code>devbox/</code>, <code>attendee/</code> and the stopped prototype (<code>meetbot</code>, <code>compose.yaml</code>, <code>scripts/</code>, <code>README.md</code>, <code>.env</code>, <code>recordings/</code>).</td></tr>
+    <tr><td><code>attendee/</code> (next to <code>devbox/</code>; the server clones it inside the compose folder)</td><td>Upstream Attendee checkout, <code>main</code> at <code>d65673d</code> (2026-11-25). Untracked: <code>core</code>.</td></tr>
+  </table>
+
+</main>
+</body>
+</html>

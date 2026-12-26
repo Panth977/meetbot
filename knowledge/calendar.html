@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calendar</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html" class="on">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Calendar</h1>
+  <p class="sub">MeetBot · invites, approval and auto-join: anyone can invite the bot, it only joins what the owner approved</p>
+
+  <iframe class="video" title="Video: how the calendar works" src="assets/calendar.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">An invite arrives, waits for you, you approve it, and one minute before the start the bot joins by itself.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Topic</th><th>What the code does</th><th>Where</th></tr>
+    <tr><td>Source</td><td>The bot account's Google Calendar (<code>GOOGLE_BOT_EMAIL</code>) through a service account with domain-wide delegation</td><td><code>gateway/calendar.mjs</code>, <code>shared/google.mjs</code></td></tr>
+    <tr><td>Sync</td><td>Every 60 s (<code>CAL_SYNC_MS</code>), and when the page opens if the copy is older than 20 s; 30 days back to 30 days ahead</td><td><code>sync()</code>, <code>fresh()</code></td></tr>
+    <tr><td>Approval</td><td>New events are <code>pending</code>. You approve or decline one meeting or a whole recurring series</td><td><code>decide()</code></td></tr>
+    <tr><td>RSVP</td><td>Approving accepts on the bot's calendar, declining declines (best effort, no emails sent)</td><td><code>rsvp()</code></td></tr>
+    <tr><td>Auto-join</td><td>Every 20 s: approved, not cancelled, with a link → join from 60 s before start (<code>CAL_JOIN_EARLY_MS</code>) until it ends</td><td><code>tick()</code></td></tr>
+    <tr><td>Followed calendars</td><td>Other people's calendars shared with the bot; mode Auto-join or Ask me</td><td><code>follow()</code>, <code>setMode()</code>, <code>unfollow()</code></td></tr>
+    <tr><td>Screen</td><td>Home page <code>/meeting/</code>: Day / Week / Past, event sheet with the decision buttons, Follow calendars dialog</td><td><code>gateway/public/calendar.html</code></td></tr>
+  </table>
+
+  <h2>1. Reading the calendar</h2>
+  <ul>
+    <li>Google access: a service-account key at <code>GOOGLE_SA_FILE</code> (compose mounts <code>data/google/sa.json</code> at <code>/google/sa.json</code>) acting as <code>GOOGLE_BOT_EMAIL</code> (<code>shared/google.mjs</code>). Without the key, sync stops with "no service-account key" and the calendar is empty; calls by link still work.</li>
+    <li><code>syncCal()</code> reads Google's events API with <code>singleEvents=true</code> (each instance of a recurring meeting is its own event), including deleted ones, 30 days back to 30 days ahead, and stores them in <code>cal_events</code>: id, series id (Google's <code>recurringEventId</code>), title (or "(no title)"), start, end, all-day, meeting link, organizer, attendees with their responses, status, who decided, cancelled, link to Google Calendar, source.</li>
+    <li>The meeting link (<code>linkOf()</code>): Google's Meet link, else the video entry of the conference data, else the first link in the location or description that matches <code>meet.google.com/xxx-xxxx-xxx</code>, <code>teams.microsoft.com/…</code> / <code>teams.live.com/…</code> or <code>…zoom.us/j/…</code> (<code>LINK</code>, line 17).</li>
+    <li>Opening the calendar (<code>GET /api/calendar</code>) waits up to 4 s for a fresh sync. It also adds calls started by hand (no calendar event) in the range as "Recorded" entries, except failed or deleted ones (<code>gateway/server.mjs</code>).</li>
+  </ul>
+
+  <h2>2. Approving meetings</h2>
+  <p>Every event starts as <code>pending</code> ("Waiting for you"). <code>decide(id, decision, scope)</code> with <code>decision</code> = <code>approved</code> | <code>declined</code> | <code>pending</code> and <code>scope</code> = <code>one</code> | <code>series</code>:</p>
+  <ul>
+    <li><b>One</b>: sets this event's status, <code>decided_by = event</code>. A decision on one event is never overwritten by a series rule.</li>
+    <li><b>Series</b>: stores a rule in <code>cal_rules</code> (or deletes it for <code>pending</code>) and applies it to every instance of the series from one hour ago on, except instances decided one by one. Future instances get it when they are synced.</li>
+    <li>For the bot's own events (not followed calendars) that start later than an hour ago, approve RSVPs "accepted" and decline RSVPs "declined" on the bot's calendar, with <code>sendUpdates=none</code> (no emails). Errors are only logged.</li>
+  </ul>
+
+  <h2>3. Joining by itself</h2>
+  <p><code>tick()</code> runs every 20 s. For each event that is approved, not cancelled, has a link, has no call yet, and runs between (start − 60 s) and its end:</p>
+  <ul>
+    <li>If the same link starting within 15 minutes already has a call (the same meeting on the bot's and a followed calendar), it reuses that call: <b>joined once</b>.</li>
+    <li>Otherwise it marks the event <code>joining</code> and calls <code>join({url, title, calendar_event_id})</code> (see <a href="calls.html">Calls</a>). The call carries the event's title. If joining fails, the event is freed and tried again on the next tick.</li>
+  </ul>
+
+  <h2>4. Following other calendars</h2>
+  <ul>
+    <li>Someone shares their Google Calendar with the bot account ("See all event details"). <code>follow(id, mode)</code> checks the id looks like an email, that Google is set up (else 409), and that the bot can read it (else 400 with the exact sharing steps). It stores the calendar in <code>cal_sources</code>, adds it to the bot's calendar list (best effort) and syncs it at once.</li>
+    <li>Events from a followed calendar get ids <code>&lt;calendar&gt;|&lt;event id&gt;</code>. Events its owner declined are marked declined and cancelled. Otherwise the status follows the mode: <b>auto</b> → <code>approved</code>, <b>ask</b> → <code>pending</code> (unless you decided by hand or by series).</li>
+    <li><code>setMode()</code> re-applies the new mode to future events nobody decided by hand. <code>unfollow()</code> removes the calendar and its events that never produced a call.</li>
+    <li>The list shows one card per meeting: the bot's own invite wins over a followed copy (same link and same 15-minute slot).</li>
+    <li>Sync errors per followed calendar are stored in <code>cal_sources.error</code>.</li>
+  </ul>
+
+  <h2>5. The Calendar page</h2>
+  <figure><img src="assets/shots/calendar.webp" alt="Week view of the calendar with approved, pending, recorded and declined meetings"><figcaption>Week view (local demo, sample data). Green = Bot will join, amber = Waiting for you, blue = Recorded, struck-through grey = Declined. "Calendar offline" shows because the demo has no Google key.</figcaption></figure>
+  <ul>
+    <li>Header: date range, Today with previous / next, the colour legend (<b>Waiting for you</b>, <b>Bot will join</b>, <b>Recorded</b>, <b>Declined</b>; a running call shows <b>Live now</b>), <b>Day / Week / Past</b>, <b>Follow calendars</b>, and a sync button (<code>POST /api/calendar/sync</code>).</li>
+    <li>Week view: 7 days from Monday, an hour grid with the current time line, a count of meetings per day, overlapping meetings side by side, recurring ones with a repeat icon. Reloads every 60 s.</li>
+  </ul>
+  <figure><img src="assets/shots/calendar-event.webp" alt="Event sheet for a pending recurring meeting with Join this one, Join every time, Skip and Never"><figcaption>Event sheet of a pending recurring meeting (local demo, sample data).</figcaption></figure>
+  <ul>
+    <li><b>Event sheet</b> (click a meeting): status, Recurring chip, date and time, organizer, the link, then "Should the bot join?": <b>Join this one</b> (just this meeting), <b>Join every time</b> (the whole series, recurring only), <b>Skip</b>, <b>Never</b> (decline the series, recurring only). Guests with their answers (Going / Declined / Maybe / Invited). A meeting with a call shows <b>Open meeting</b> and <b>Call details</b>. Footer: <b>Open in Google Calendar</b>. Each choice shows a toast and is sent to <code>POST /api/calendar/:id/decision</code>.</li>
+  </ul>
+  <figure><img src="assets/shots/calendar-past.webp" alt="Past meetings list"><figcaption>Past: finished calls with Recorded / error chip and Open (local demo, sample data).</figcaption></figure>
+  <figure><img src="assets/shots/calendar-follow.webp" alt="Follow calendars dialog"><figcaption>Follow calendars dialog: the sharing steps, the email field, Auto-join / Ask me, Follow (local demo, sample data).</figcaption></figure>
+  <ul>
+    <li><b>Past</b>: calls that ended or failed in the last 30 days (the page asks for at most 200, <code>calendar.html</code> line 383), grouped by day (Today, Yesterday, …), with title, time, length, Recorded or the error, and Open. Titles come from the call or its calendar event.</li>
+    <li><b>Follow calendars</b>: the sharing steps naming the bot account, the list of followed calendars with their mode switch and remove button, and a form (email + Auto-join / Ask me + Follow).</li>
+    <li>Top bar chip: <b>Calendar</b> (green dot) when connected, <b>Calendar offline</b> with the error as tooltip otherwise (<code>shared/ui.js</code> <code>calStatus()</code>).</li>
+  </ul>
+
+  <h2>6. Interfaces</h2>
+  <table>
+    <tr><th>Call</th><th>Parameters</th><th>Answer</th></tr>
+    <tr><td><code>GET /api/calendar</code></td><td><code>from</code>, <code>to</code> (ISO; default now ± 7 days)</td><td><code>{status: {connected, last_sync, error, bot, sources}, events: […]}</code></td></tr>
+    <tr><td><code>POST /api/calendar/sync</code></td><td>—</td><td>status</td></tr>
+    <tr><td><code>POST /api/calendar/:id/decision</code></td><td><code>{decision: approved|declined|pending, scope: one|series}</code></td><td>the event</td></tr>
+    <tr><td><code>GET /api/calendar/sources</code></td><td>—</td><td>followed calendars</td></tr>
+    <tr><td><code>POST /api/calendar/sources</code></td><td><code>{id: email, mode: auto|ask}</code> (default auto)</td><td>followed calendars</td></tr>
+    <tr><td><code>PATCH /api/calendar/sources/:id</code></td><td><code>{mode}</code></td><td>followed calendars</td></tr>
+    <tr><td><code>DELETE /api/calendar/sources/:id</code></td><td>—</td><td>followed calendars</td></tr>
+  </table>
+  <p>MCP (<code>/meeting/mcp</code>): <code>list_calendar {from?, to?}</code>, <code>decide_meeting {event_id, decision, scope?}</code>, <code>follow_calendar {id, mode?}</code>.</p>
+
+</main>
+</body>
+</html>

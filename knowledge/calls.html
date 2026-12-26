@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Calls</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html" class="on">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Calls</h1>
+  <p class="sub">MeetBot · the bot in online meetings: how it joins, what it records, what it can do in the call, and the Live calls screen</p>
+
+  <iframe class="video" title="Video: how a call works" src="assets/calls.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">From the meeting link to the archive: join, audio back to the gateway, one file per sentence, the recording at the end.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Topic</th><th>What the code does</th><th>Where</th></tr>
+    <tr><td>Start a call</td><td><code>POST /api/join {url}</code> (or MCP <code>join_call</code>, the Live calls form, or the calendar). The gateway asks Attendee for a bot (<code>POST /bots</code>).</td><td><code>gateway/server.mjs</code> <code>join()</code></td></tr>
+    <tr><td>Platforms</td><td>Detected from the link: Google Meet, Teams, Zoom, Webex (<code>unknown</code> otherwise)</td><td><code>platformOf()</code></td></tr>
+    <tr><td>Live data</td><td>Attendee streams mixed and per-person audio (and video if asked) to the gateway over websockets, and sends 5 kinds of webhooks</td><td><code>onIngest()</code>, <code>onHook()</code></td></tr>
+    <tr><td>Per-sentence audio</td><td>Each person's audio is cut at 0.7 s of quiet or at 25 s; pieces under 0.4 s are dropped</td><td><code>feed()</code>, <code>closeUtt()</code></td></tr>
+    <tr><td>Act in the call</td><td>Speak, play audio, show an image, play an mp4, share a web page, chat, admit the waiting room, leave</td><td><code>emit()</code>, <code>msg()</code>, <code>leave()</code></td></tr>
+    <tr><td>Recording</td><td>After the call ends, <code>recording.mp4</code> is fetched from Attendee (up to 40 tries, 15 s apart) and empty stretches are cut</td><td><code>finish()</code>, <code>gateway/trim.mjs</code></td></tr>
+    <tr><td>Screen</td><td><b>Live calls</b> page: send the bot, recent calls, and per call people, chat, speech, events, actions</td><td><code>gateway/public/calls.html</code></td></tr>
+  </table>
+
+  <h2>1. Starting a call</h2>
+  <p><code>join()</code> in <code>gateway/server.mjs</code> takes <code>{url, name?, view?, video?, record = true, share = false, title?, calendar_event_id?}</code>.</p>
+  <ul>
+    <li>The link must start with <code>http://</code> or <code>https://</code>, otherwise 400 "url is required (the meeting link)".</li>
+    <li>It makes a call id <code>call_</code> + 12 hex characters and a folder <code>archive/&lt;UTC date&gt;-&lt;call id&gt;/</code>, and stores a row in the <code>calls</code> table with state <code>joining</code>.</li>
+    <li>The bot's name is <code>name</code>, else <code>BOT_NAME</code> (default <code>Notetaker</code>).</li>
+    <li>It sends Attendee <code>POST /bots</code> with:
+      <ul>
+        <li><code>recording_settings</code>: mp4 in <code>gallery_view</code> or <code>speaker_view</code> (<code>view</code>, default gallery); <code>record: false</code> sends <code>format: none</code>.</li>
+        <li><code>websocket_settings</code>: mixed audio to <code>/ingest/&lt;id&gt;/mixed</code> and per-participant audio to <code>/ingest/&lt;id&gt;/pp</code>, both 16 kHz; with <code>video: true</code> also per-participant video to <code>/ingest/&lt;id&gt;/video</code> (webcam 360p, screen share 720p).</li>
+        <li>One webhook to <code>/hook/&lt;id&gt;</code> for <code>bot.state_change</code>, <code>chat_messages.update</code>, <code>participant_events.join_leave</code>, <code>participant_events.speech_start_stop</code>, <code>participant_events.screenshare_start_stop</code>.</li>
+        <li><code>share: true</code> adds <code>voice_agent_settings.reserve_resources</code> (a second browser kept ready for page sharing).</li>
+        <li>Teams with <code>TEAMS_LOGIN=true</code>: <code>teams_settings {use_login: true, login_mode: only_if_required}</code>. Meet with <code>GOOGLE_LOGIN=true</code>: <code>google_meet_settings {use_login: true, login_mode: GOOGLE_LOGIN_MODE or "always"}</code>. Zoom: <code>zoom_settings {sdk: ZOOM_SDK or "web"}</code> plus an on-behalf-of token when <code>ZOOM_USER_ID</code> is set.</li>
+      </ul></li>
+    <li>If Attendee refuses, the call becomes <code>fatal_error</code> with the error text, and the API returns the error.</li>
+    <li>All Attendee-to-gateway URLs carry the secret <code>k=INGEST_KEY</code> (a random one per start if unset) and are refused when they arrive through the reverse proxy (an <code>x-forwarded-for</code> header): <code>/hook/*</code> answers 403, <code>/ingest/*</code> closes the socket.</li>
+  </ul>
+
+  <h2>2. Call states</h2>
+  <p>The state is whatever Attendee reports in <code>bot.state_change</code> (<code>onHook()</code>). The code treats these specially:</p>
+  <table>
+    <tr><th>State</th><th>Effect</th></tr>
+    <tr><td><code>joining</code></td><td>set by the gateway when the bot is requested</td></tr>
+    <tr><td><code>joined_recording</code>, <code>joined_not_recording</code></td><td>sets <code>joined_at</code> (first time only)</td></tr>
+    <tr><td><code>ended</code>, <code>fatal_error</code>, <code>data_deleted</code></td><td>sets <code>ended_at</code> and runs <code>finish()</code>; acting on the call then answers 409 "call is &lt;state&gt;"</td></tr>
+    <tr><td><code>fatal_error</code></td><td>stores <code>event_type event_sub_type</code> as the error</td></tr>
+  </table>
+  <p>The Live calls page shows <code>joined_recording</code>, <code>joined_not_recording</code>, <code>joined_recording_paused</code> and <code>joined_recording_permission_denied</code> as live (green), states containing wait / joining / staged / ready as amber, <code>fatal_error</code> red, <code>ended</code> blue (<code>calls.html</code>, <code>LIVE</code> and <code>pill()</code>).</p>
+
+  <h2>3. What is archived while the call runs</h2>
+  <ul>
+    <li>Every webhook is appended to <code>events.jsonl</code>; chat messages to <code>chat.jsonl</code>; joins and leaves update <code>participants.json</code> (name, user uuid, host flag, <code>joined_at</code>, <code>left_at</code>). Every change of the call row rewrites <code>call.json</code> (<code>saveMeta()</code>).</li>
+    <li><b>Utterances</b> (<code>feed()</code> / <code>closeUtt()</code>): per-participant audio (16-bit mono, 16 kHz) opens a piece when its loudness (RMS) passes 350, and closes it after 700 ms below that, or at 25 s. Pieces shorter than 400 ms are thrown away. Each piece becomes <code>audio/&lt;participant&gt;/&lt;start ms&gt;.wav</code> plus a line in <code>utterances.jsonl</code> <code>{participant_uuid, name, start_ms, end_ms, file}</code>, and an <code>utterance</code> event to subscribers. A timer every 500 ms closes pieces of people who went quiet (1.5 s without loud audio). The transcriber turns these files into text (see <a href="transcripts.html">Transcripts</a>).</li>
+    <li>Mixed audio and video are not stored; they are only passed on to websocket subscribers who asked for <code>audio.mixed</code>, <code>audio.participant</code> or <code>video</code>.</li>
+  </ul>
+
+  <h2>4. Acting in the call</h2>
+  <p><code>POST /api/calls/:id/emit {type, …}</code> (<code>emit()</code>). The call must have a bot and not be ended (else 409). Every action is logged in <code>events.jsonl</code> as <code>{type: "emit", kind, how, text, url}</code> and published as an <code>emit</code> event.</p>
+  <table>
+    <tr><th>type</th><th>Fields</th><th>What happens</th></tr>
+    <tr><td><code>speak</code></td><td><code>text</code> (required), <code>lang</code> (default en), <code>voice</code></td><td>Text to speech: by default the local speech service (<code>POST /tts</code> on the embedder, Kokoro, English and Hindi). With <code>TTS_ENGINE=sarvam</code>: Sarvam <code>bulbul:v3</code>, voice <code>voice</code> / <code>TTS_VOICE</code> / <code>shubh</code>, languages en-IN, gu-IN, hi-IN. The WAV is sent straight down the open realtime socket in 0.5 s chunks when it is 16 kHz; otherwise converted to MP3 and sent to Attendee <code>output_audio</code> (<code>playWav()</code>).</td></tr>
+    <tr><td><code>audio</code></td><td><code>url</code> or base64 <code>data</code>, <code>mime</code></td><td>Played through <code>output_audio</code> (converted to MP3 with ffmpeg unless it already is MP3)</td></tr>
+    <tr><td><code>image</code></td><td><code>url</code> or base64 <code>data</code></td><td>The bot's camera shows it (<code>output_image</code>, PNG or JPEG)</td></tr>
+    <tr><td><code>video</code></td><td><code>url</code> (must be <code>https://…​.mp4</code>), <code>loop</code></td><td>The bot's camera plays it with sound (<code>output_video</code>)</td></tr>
+    <tr><td><code>screenshare</code> / <code>page</code></td><td><code>url</code> (https)</td><td>Attendee's <code>voice_agent_settings</code> is set to share the page as the screen (<code>screenshare_url</code>) or run it as a page whose audio and video go into the call (<code>url</code>). Needs <code>share: true</code> at join; runs in the <code>streamer</code> service (one page at a time, <code>compose.yaml</code>).</td></tr>
+    <tr><td><code>stop_page</code></td><td>—</td><td>clears the page</td></tr>
+  </table>
+  <ul>
+    <li><b>Chat</b>: <code>POST /api/calls/:id/msg {text, to_user_uuid?}</code> sends to everyone or one person (<code>msg()</code>); the bot's own message is added to <code>chat.jsonl</code>.</li>
+    <li><b>Camera from a file</b>: <code>POST /api/calls/:id/upload_image</code> with the raw PNG/JPEG as the body (used by the Live calls page).</li>
+    <li><b>Admit</b>: <code>POST /api/calls/:id/admit</code> lets in everyone waiting (only works when the bot is host).</li>
+    <li><b>Leave</b>: <code>POST /api/calls/:id/leave</code>.</li>
+    <li><b>Talk back in real time</b>: a websocket subscriber sends <code>{type: "audio", pcm: &lt;base64 16-bit mono&gt;, sample_rate}</code>; it goes straight to the bot's audio output. Subscribers can also send <code>{type: "msg"}</code> and <code>{type: "emit"}</code> (<code>onSubscribe()</code>).</li>
+    <li>Room sessions accept only <code>speak</code>, <code>audio {url}</code>, <code>image {url}</code>, chat and leave; they become device commands (<code>rooms.mjs</code> <code>emitCall()</code>).</li>
+  </ul>
+
+  <h2>5. When the call ends</h2>
+  <ol>
+    <li><code>finish()</code> closes any open utterance.</li>
+    <li>It asks Attendee for the recording (<code>GET /bots/:id/recording</code>) up to 40 times, 15 s apart (10 minutes). It saves <code>recording_start_ms</code> (the first frame's time) when Attendee gives it.</li>
+    <li>It downloads the file and trims it (<code>trimRecording()</code> in <code>gateway/trim.mjs</code>):
+      <ul>
+        <li>Who was present comes from the join/leave webhooks (Attendee never sends them for the bot). Names containing any fragment in <code>TRIM_IGNORE_NAMES</code> do not count as people.</li>
+        <li>Every stretch with nobody present longer than <code>TRIM_EMPTY_S</code> (default 10 s) is cut, keeping <code>TRIM_PAD_S</code> (default 2 s) next to people. Cuts start on keyframes and use stream copy (no re-encoding). If less than 10 s would be cut, nothing is cut.</li>
+        <li><code>trim.json</code> lists the kept pieces <code>{from_ms, to_ms, at}</code> so transcript, captions and timeline stay in step.</li>
+        <li>If nobody ever joined (state changes arrived but no join), the recording is not kept: <code>trim.json</code> says <code>empty</code> and a <code>recording_dropped</code> event is written.</li>
+        <li><code>TRIM_EMPTY=off</code>, no start time, or an unreadable file: the recording is kept untrimmed.</li>
+      </ul></li>
+    <li>It writes <code>recording_saved</code> (bytes, seconds trimmed, pieces) or, after 40 failed tries, <code>recording_missing</code>.</li>
+  </ol>
+
+  <h2>6. The Live calls page</h2>
+  <figure><img src="assets/shots/calls.webp" alt="Live calls page with the Send the bot form, the recent calls list and one ended call open"><figcaption>Live calls (<code>/meeting/calls.html</code>). Local demo with sample data: one ended Google Meet call is open. A live call also shows the "Act in the call" panel and a Leave button.</figcaption></figure>
+  <ul>
+    <li><b>Send the bot</b> (left): meeting link (the platform chip — Google Meet, Teams, Zoom, Webex — appears as you paste), bot name (optional), <b>Gallery / Speaker</b> layout, <b>Screen share</b> switch (sends <code>share: true</code>), <b>Send bot</b>. On success: "Bot is on its way. Admit it in the meeting." The form never sends <code>video</code> or <code>record</code> (only the API can).</li>
+    <li><b>Recent calls</b>: title or "&lt;platform&gt; call", link, time, state chip. Reloads every 15 s. The selected call is kept in the address (<code>#c=&lt;call id&gt;</code>).</li>
+    <li><b>Call detail</b>: title, bot name, link, time, state, error box; <b>Leave</b> (live calls, asks to confirm) and <b>Open meeting</b> (the <a href="meeting-view.html">meeting view</a>).</li>
+    <li><b>Act in the call</b> (live calls only), four tabs: <b>Speak</b> (text + language English / ગુજરાતી / हिन्दी; Gujarati only works with Sarvam), <b>Chat</b>, <b>Share page</b> (Share / Stop), <b>Camera</b> (pick a PNG/JPEG → "Show as camera"). Enter sends.</li>
+    <li>A recorded, finished call shows the video player.</li>
+    <li><b>People</b> (host chip, a dot for who is still there), <b>Chat</b>, <b>Speech · per person, archived</b> (each utterance with a play button), <b>Events</b> (state changes, joins/leaves, actions, chat).</li>
+    <li>Live updates come over the websocket <code>api/calls/:id/subscribe</code>; the top bar then shows a <b>Live feed</b> chip. The top bar on every page also shows <b>Bot idle</b> or "<i>n</i> live" (from <code>GET /api/calls?limit=20</code>) and the calendar status chip (<code>shared/ui.js</code> <code>statusChips()</code>).</li>
+  </ul>
+
+  <h2>7. Platform limits</h2>
+  <ul>
+    <li><b>Google Meet</b>: without <code>GOOGLE_LOGIN=true</code> the bot joins as a guest named <code>BOT_NAME</code> and the host must admit it; meetings that allow only signed-in users refuse it. The signed-in bot (a Workspace user registered with <code>google-login.sh</code>, SAML sign-in through Attendee's <code>/bot_sso/*</code>) is set up outside the code; never a super admin (Google does not let super admins sign in through third-party SSO, <code>README.md</code>).</li>
+    <li><b>Teams</b>: anonymous by default; <code>TEAMS_LOGIN=true</code> uses a bot Microsoft 365 login when the meeting requires it.</li>
+    <li><b>Zoom</b>: Attendee needs a Zoom app; the gateway only passes <code>ZOOM_SDK</code> and <code>ZOOM_USER_ID</code>. Zoom's on-behalf-of rule (bot only while its owner is in the call) is a Zoom policy described in the README, not in the code.</li>
+    <li><b>Webex</b>: detected, no special settings; never tested in this repository.</li>
+    <li>Capacity: each bot is a Chrome in the Attendee <code>worker</code>, which runs Celery with <code>--concurrency 3</code> and <code>shm_size: 1gb</code> (<code>compose.yaml</code>).</li>
+  </ul>
+
+</main>
+</body>
+</html>

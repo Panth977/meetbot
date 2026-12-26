@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API and MCP</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html" class="on">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>API and MCP</h1>
+  <p class="sub">MeetBot · every interface for programs, devices and AI agents, with its parameters, from the code</p>
+
+  <iframe class="video" title="Video: the interfaces" src="assets/api-and-mcp.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">Who talks to whom: the browser, programs, agents, devices and Attendee, each with its own key, into the gateway and the transcriber.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Interface</th><th>Who uses it</th><th>Key</th><th>Code</th></tr>
+    <tr><td>Gateway REST <code>/meeting/api/…</code></td><td>the web app, programs</td><td>login cookie or <code>MEETBOT_TOKEN</code></td><td><code>gateway/server.mjs</code>, <code>gateway/rooms.mjs</code> <code>appHttp()</code></td></tr>
+    <tr><td>Gateway websockets <code>/meeting/api/…/subscribe</code></td><td>the web app, voice agents</td><td>cookie, Bearer or <code>?token=</code></td><td><code>onSubscribe()</code></td></tr>
+    <tr><td>Device API <code>/meeting/api/dev/…</code></td><td>room / person devices, the Recorder page</td><td>device token <code>mbd_…</code></td><td><code>rooms.mjs</code> <code>deviceHttp()</code>, <code>deviceUpgrade()</code></td></tr>
+    <tr><td>Transcriber REST <code>/meeting/t/api/…</code></td><td>the web app, programs</td><td>cookie or <code>MEETBOT_TOKEN</code></td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td>MCP <code>/meeting/mcp</code> (20 tools)</td><td>AI agents</td><td><code>MEETBOT_TOKEN</code></td><td><code>mcpTools</code> in <code>gateway/server.mjs</code></td></tr>
+    <tr><td>MCP <code>/meeting/t/mcp</code> (12 tools)</td><td>AI agents</td><td><code>MEETBOT_TOKEN</code></td><td><code>mcpTools</code> in <code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>/hook/*</code>, <code>/ingest/*</code></td><td>Attendee only, private network</td><td><code>INGEST_KEY</code></td><td><code>onHook()</code>, <code>onIngest()</code></td></tr>
+    <tr><td>Embedder <code>:8090</code></td><td>gateway and transcriber only</td><td>none (private network)</td><td><code>embedder/server.py</code></td></tr>
+  </table>
+  <p>The reverse proxy maps <code>/meeting/*</code> to the gateway (:8080) and <code>/meeting/t/*</code> to the transcriber (:8081) with the prefix stripped (<code>examples/Caddyfile</code>), so inside the code the paths start at <code>/api</code>, <code>/mcp</code>.</p>
+
+  <h2>1. Signing in (<code>shared/kit.mjs</code>)</h2>
+  <ul>
+    <li><b>Web app</b>: <code>POST /api/login {username, password}</code> against <code>ADMIN_USER</code> (default <code>admin</code>) / <code>ADMIN_PASS</code>. With an empty <code>ADMIN_PASS</code> nobody can sign in. Success sets the cookie <code>mb_sess</code> (HttpOnly, Secure, SameSite=Lax, 30 days), signed with HMAC-SHA256 using <code>SESSION_SECRET</code> (falls back to <code>dev-secret</code> when unset). The same cookie works on both services. Unsigned page requests get the sign-in page; unsigned <code>/api</code> and <code>/mcp</code> requests get 401 "sign in or send Authorization: Bearer &lt;MEETBOT_TOKEN&gt;".</li>
+    <li><b>Programs and agents</b>: <code>Authorization: Bearer &lt;MEETBOT_TOKEN&gt;</code>; <code>?token=</code> also works (for websockets that cannot set headers). Compared in constant time. Without <code>MEETBOT_TOKEN</code> only the cookie works.</li>
+    <li><b>Devices</b>: their own token (<code>Bearer mbd_…</code> or <code>?token=</code>); CORS is open (<code>*</code>) on <code>/api/dev/*</code>.</li>
+    <li><b>Attendee</b>: <code>?k=INGEST_KEY</code> on <code>/hook</code> and <code>/ingest</code>, refused when the request came through the proxy (has <code>x-forwarded-for</code>).</li>
+    <li>Not signed: <code>GET /healthz</code> on both services, the Recorder page <code>/device/</code>.</li>
+    <li>Request bodies are limited to 60 MB in the gateway's main API (<code>readBody()</code>), 32 MB per device chunk and 1 MB for device JSON (<code>rooms.mjs</code>).</li>
+  </ul>
+
+  <h2>2. Gateway REST</h2>
+  <h3>Calls</h3>
+  <table>
+    <tr><th>Call</th><th>Body / query</th><th>Answer</th></tr>
+    <tr><td><code>POST /api/join</code></td><td><code>{url, name?, view?: gallery|speaker, share?, video?, record? (default true)}</code></td><td>the call (<code>publicCall()</code>): id, url, platform, bot_name, state, bot_id, title, calendar_event_id, recording_start_ms, created_at, joined_at, ended_at, error, folder, participants, live</td></tr>
+    <tr><td><code>GET /api/calls</code></td><td><code>?limit=</code> (default 50, max 500)</td><td>calls, newest first</td></tr>
+    <tr><td><code>GET /api/calls/:id</code></td><td>—</td><td>the call + last 200 chat lines, 200 events, 500 utterances</td></tr>
+    <tr><td><code>POST /api/calls/:id/emit</code></td><td><code>{type: speak|audio|image|video|screenshare|page|stop_page, …}</code> (fields on <a href="calls.html">Calls</a>)</td><td><code>{ok, via}</code></td></tr>
+    <tr><td><code>POST /api/calls/:id/msg</code></td><td><code>{text, to_user_uuid?}</code></td><td><code>{ok}</code></td></tr>
+    <tr><td><code>POST /api/calls/:id/upload_image</code></td><td>raw PNG/JPEG body</td><td>as emit image</td></tr>
+    <tr><td><code>POST /api/calls/:id/admit</code></td><td>—</td><td><code>{ok}</code></td></tr>
+    <tr><td><code>POST /api/calls/:id/leave</code></td><td>—</td><td><code>{ok}</code></td></tr>
+    <tr><td><code>GET /api/calls/:id/file?path=</code></td><td>a path inside the call's archive folder (e.g. <code>recording.mp4</code>, <code>audio/…/….wav</code>)</td><td>the file, with HTTP range support</td></tr>
+  </table>
+  <h3>Calendar</h3>
+  <p><code>GET /api/calendar?from&amp;to</code> · <code>POST /api/calendar/sync</code> · <code>POST /api/calendar/:id/decision {decision, scope}</code> · <code>GET|POST /api/calendar/sources</code> · <code>PATCH|DELETE /api/calendar/sources/:id</code>. Details on <a href="calendar.html">Calendar</a>.</p>
+  <h3>Rooms, people and devices (<code>rooms.mjs</code> <code>appHttp()</code>)</h3>
+  <table>
+    <tr><th>Call</th><th>Body</th></tr>
+    <tr><td><code>GET|POST /api/rooms</code>, <code>GET|POST /api/people</code></td><td>POST <code>{name}</code></td></tr>
+    <tr><td><code>GET|PATCH|DELETE /api/rooms/:id</code> (or <code>/api/people/:id</code>)</td><td>PATCH: room settings (name, mic mode, idle stop, clean-up …, see <a href="rooms-and-people.html">Rooms and people</a>)</td></tr>
+    <tr><td><code>POST /api/rooms/:id/devices</code></td><td><code>{name, caps {audio, cam, screen}}</code> → device with <code>token</code></td></tr>
+    <tr><td><code>POST /api/rooms/:id/start</code> · <code>/stop</code></td><td>—</td></tr>
+    <tr><td><code>POST /api/rooms/:id/commands</code></td><td><code>{type, …}</code> to every device</td></tr>
+    <tr><td><code>POST /api/rooms/:id/upload?uid=&amp;seq=&amp;last=1&amp;name=&amp;mime=&amp;last_modified=&amp;t0=</code></td><td>a file recorded earlier, raw body, in pieces</td></tr>
+    <tr><td><code>POST /api/rooms/:id/drive</code></td><td><code>{folder}</code> (empty = stop watching)</td></tr>
+    <tr><td><code>POST /api/rooms/sessions/:call/recompose</code></td><td>rebuild a finished session's recording (409 while live)</td></tr>
+    <tr><td><code>GET|PATCH|DELETE /api/devices/:id</code></td><td>GET includes the token and command log</td></tr>
+    <tr><td><code>POST /api/devices/:id/rotate</code> · <code>/commands</code></td><td>new token · <code>{type, …}</code></td></tr>
+  </table>
+
+  <h2>3. Live events (websocket)</h2>
+  <ul>
+    <li><code>WS /api/calls/:id/subscribe?events=…</code> for one call, <code>WS /api/subscribe</code> for all calls (<code>onSubscribe()</code>).</li>
+    <li>Default events: <code>state chat participant speech screenshare utterance emit recording</code>. Extra: <code>audio.mixed</code>, <code>audio.participant</code>, <code>video</code>, or <code>*</code> for all. A prefix matches (<code>audio</code> gets both audio kinds).</li>
+    <li>First message: <code>{type: "hello", call, events}</code>. Every event: <code>{type, call_id, at, …}</code>.</li>
+    <li>Client → server: <code>{type: "audio", pcm, sample_rate}</code> (talk in the call in real time), <code>{type: "msg", text}</code>, <code>{type: "emit", …}</code>; on the all-calls socket add <code>call_id</code>. Errors come back as <code>{type: "error", message}</code>.</li>
+  </ul>
+
+  <h2>4. Device API (<code>/api/dev/*</code>, device token)</h2>
+  <p><code>GET me</code> · <code>GET poll?wait=&amp;session=&amp;after=</code> (long poll) · <code>WS ws</code> (state pushed; send <code>ack</code>, <code>hb</code>, <code>start</code>, <code>stop</code>, <code>state</code>) · <code>POST start</code> · <code>POST stop</code> · <code>POST hb</code> · <code>POST ack</code> · <code>POST audio?session=&amp;t=</code> · <code>WS audio?session=&amp;rate=</code> · <code>POST media?session=&amp;track=&amp;seg=&amp;seq=&amp;t0=&amp;t1=&amp;mime=</code> · <code>POST media/end</code> · <code>POST upload</code> · <code>POST enable {on, caps?}</code> · <code>GET blob/&lt;16 hex&gt;.wav</code>. What each one does is on <a href="rooms-and-people.html">Rooms and people</a>.</p>
+
+  <h2>5. Transcriber REST</h2>
+  <table>
+    <tr><th>Call</th><th>What</th></tr>
+    <tr><td><code>GET /healthz</code></td><td><code>{ok, version, pending}</code> (lines waiting), no sign-in</td></tr>
+    <tr><td><code>GET /api/meetings</code></td><td>the last 200 meetings</td></tr>
+    <tr><td><code>GET|PATCH /api/meetings/:id</code></td><td>one meeting; PATCH <code>{title}</code></td></tr>
+    <tr><td><code>GET /api/meetings/:id/export?format=md|txt|json</code></td><td>the transcript as a file</td></tr>
+    <tr><td><code>GET /api/meetings/:id/media</code> · <code>/timeline</code> · <code>/captions.vtt</code></td><td>for the <a href="meeting-view.html">meeting view</a></td></tr>
+    <tr><td><code>GET|POST /api/meetings/:id/labels</code> · <code>PATCH|DELETE /api/labels/:id</code></td><td>labels</td></tr>
+    <tr><td><code>GET|PUT /api/meetings/:id/notes</code></td><td>notes, PUT <code>{markdown}</code></td></tr>
+    <tr><td><code>POST /api/meetings/:id/participants/:uuid</code></td><td>"who is who": tie a participant to a speaker</td></tr>
+    <tr><td><code>POST /api/meetings/:id/retranscribe</code></td><td>transcribe again</td></tr>
+    <tr><td><code>PATCH /api/lines/:id</code> · <code>POST /api/lines/:id/retry</code> · <code>POST /api/lines/retry_failed</code> · <code>GET /api/lines/:id/history</code> · <code>GET /api/lines/:id/audio</code></td><td>lines</td></tr>
+    <tr><td><code>GET /api/speakers</code> · <code>PATCH /api/speakers/:id {name}</code> · <code>POST /api/speakers/:id/merge {into}</code></td><td>speakers</td></tr>
+    <tr><td><code>GET /api/search?q=</code></td><td>search all lines</td></tr>
+    <tr><td><code>GET|POST /api/drive</code></td><td>Drive archive status / run now</td></tr>
+  </table>
+
+  <h2>6. MCP servers</h2>
+  <p>A small MCP server over HTTP (<code>handleMcp()</code> in <code>shared/kit.mjs</code>): POST JSON-RPC only (GET answers 405, no streaming), batches allowed, methods <code>initialize</code>, <code>ping</code>, <code>tools/list</code>, <code>tools/call</code>. Tool errors come back as <code>isError</code> text. Server names: <code>meetbot-calls</code> (gateway) and <code>meetbot-transcript</code> (transcriber).</p>
+  <h3><code>/meeting/mcp</code> (gateway, 20 tools)</h3>
+  <table>
+    <tr><th>Tool</th><th>Input (required in bold)</th><th>Does</th></tr>
+    <tr><td><code>join_call</code></td><td><b>url</b>, name, view (gallery|speaker), share</td><td>send the bot (no <code>video</code> / <code>record</code> here)</td></tr>
+    <tr><td><code>list_calls</code></td><td>limit (default 20, max 200)</td><td>recent calls</td></tr>
+    <tr><td><code>get_call</code></td><td><b>call_id</b></td><td>call + last 30 chat lines and events</td></tr>
+    <tr><td><code>send_chat</code></td><td><b>call_id</b>, <b>text</b></td><td>chat to everyone</td></tr>
+    <tr><td><code>speak</code></td><td><b>call_id</b>, <b>text</b>, lang (en|hi|gu), voice</td><td>text to speech in the call</td></tr>
+    <tr><td><code>show_image</code></td><td><b>call_id</b>, <b>url</b></td><td>camera image</td></tr>
+    <tr><td><code>share_screen</code></td><td><b>call_id</b>, url, stop</td><td>share a page / stop</td></tr>
+    <tr><td><code>play_video</code></td><td><b>call_id</b>, <b>url</b>, loop</td><td>play an https mp4</td></tr>
+    <tr><td><code>leave_call</code></td><td><b>call_id</b></td><td>leave</td></tr>
+    <tr><td><code>admit_waiting</code></td><td><b>call_id</b></td><td>admit the waiting room</td></tr>
+    <tr><td><code>get_frame</code></td><td><b>call_id</b>, <b>t</b> (seconds), width (default 1280, max 1920)</td><td>a JPEG of the recording at that second (ffmpeg)</td></tr>
+    <tr><td><code>list_calendar</code></td><td>from, to (ISO; default ± 7 days)</td><td>calendar events</td></tr>
+    <tr><td><code>decide_meeting</code></td><td><b>event_id</b>, <b>decision</b> (approved|declined|pending), scope (one|series)</td><td>approve / decline</td></tr>
+    <tr><td><code>follow_calendar</code></td><td><b>id</b> (email), mode (auto|ask)</td><td>follow a shared calendar</td></tr>
+    <tr><td><code>list_rooms</code> · <code>list_people</code></td><td>—</td><td>rooms / people with devices</td></tr>
+    <tr><td><code>get_room</code></td><td><b>room_id</b> (room_… or person_…)</td><td>devices, sessions, uploads</td></tr>
+    <tr><td><code>start_room_session</code> · <code>stop_room_session</code></td><td><b>room_id</b></td><td>start / stop recording a room</td></tr>
+    <tr><td><code>send_device_command</code></td><td><b>type</b>, room_id or device_id, text, url, lang, data</td><td>speak / play / message / show, or any custom type</td></tr>
+  </table>
+  <h3><code>/meeting/t/mcp</code> (transcriber, 12 tools)</h3>
+  <table>
+    <tr><th>Tool</th><th>Input (required in bold)</th><th>Does</th></tr>
+    <tr><td><code>list_meetings</code></td><td>limit (default 20, max 200)</td><td>meetings with speakers and progress</td></tr>
+    <tr><td><code>get_transcript</code></td><td><b>meeting_id</b>, format (md|txt|json)</td><td>the transcript; json has line ids for editing</td></tr>
+    <tr><td><code>search_transcripts</code></td><td><b>query</b>, limit</td><td>matching lines in all meetings</td></tr>
+    <tr><td><code>get_timeline</code></td><td><b>meeting_id</b></td><td>media info, events and labels in seconds</td></tr>
+    <tr><td><code>get_notes</code> · <code>set_notes</code></td><td><b>meeting_id</b> (+ <b>markdown</b>)</td><td>read / replace the notes; links <code>[text](#t=SECONDS)</code> and <code>#t=S&amp;box=x,y,w,h</code> (fractions)</td></tr>
+    <tr><td><code>add_label</code></td><td><b>meeting_id</b>, <b>t</b>, <b>text</b>, dur, color</td><td>mark a moment</td></tr>
+    <tr><td><code>list_speakers</code></td><td>—</td><td>people known by voice</td></tr>
+    <tr><td><code>rename_speaker</code></td><td><b>speaker_id</b>, <b>name</b></td><td>rename everywhere</td></tr>
+    <tr><td><code>merge_speakers</code></td><td><b>from_id</b>, <b>into_id</b></td><td>two entries are one person</td></tr>
+    <tr><td><code>edit_line</code></td><td><b>line_id</b>, text, speaker_id</td><td>fix a line (kept in history)</td></tr>
+    <tr><td><code>set_meeting_title</code></td><td><b>meeting_id</b>, <b>title</b></td><td>name a meeting</td></tr>
+  </table>
+
+  <h2>7. Embedder (private)</h2>
+  <p><code>POST /embed</code> (16-bit mono WAV → <code>{embedding: [192]}</code>) · <code>POST /transcribe?lang=&amp;pipeline=</code> (WAV → <code>{text, lang, engine, pieces}</code>) · <code>POST /denoise?mode=</code> · <code>POST /tts {text, lang: en|hi, voice?}</code> → 24 kHz WAV · <code>GET /</code> status. Not reachable from outside (<code>compose.yaml</code> puts it only on the private network).</p>
+
+</main>
+</body>
+</html>

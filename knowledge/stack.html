@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stack</title>
+<link rel="stylesheet" href="assets/doc.css">
+<style>figure{margin:16px 0} figure img{width:100%;border:1px solid #e5e7ee;border-radius:10px;display:block} figcaption{font-size:13px;color:#8a91a3;margin-top:4px}</style>
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html" class="on">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Stack</h1>
+  <p class="sub">MeetBot · the services, what each is written in, how they talk to each other, and the patterns in the code (<code>compose.yaml</code>, compose project <code>meetbot</code>)</p>
+
+  <h2>Video</h2>
+  <iframe class="video" title="Video: MeetBot stack" src="assets/stack.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">The reverse proxy, the two public services, the private network behind them, and what travels between them.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Service (compose)</th><th>Job</th><th>Tech</th><th>Port · network</th></tr>
+    <tr><td><code>gateway</code></td><td>Calls, calendar, rooms and devices, the archive, the gateway MCP, the gateway screens</td><td>Node 24, no framework, one dependency (<code>ws</code>), ffmpeg</td><td>8080 · <code>meetbot</code> + <code>edge</code></td></tr>
+    <tr><td><code>transcriber</code></td><td>Transcripts, speakers, meeting view data, Drive archive, the transcriber MCP and screens (reads the archive only)</td><td>Node 24, no dependencies</td><td>8081 · <code>meetbot</code> + <code>edge</code></td></tr>
+    <tr><td><code>embedder</code></td><td>Speech service: voiceprints, speech-to-text, text-to-speech, noise clean-up</td><td>Python 3.11, CPU PyTorch</td><td>8090 · <code>meetbot</code> only</td></tr>
+    <tr><td><code>app</code>, <code>worker</code>, <code>scheduler</code>, <code>streamer</code></td><td>Attendee: the bots (headless Chrome), their API, their timers, the page streamer for screen share</td><td>Django, Celery, Chrome (image <code>meetbot-attendee:local</code>)</td><td>8000 · <code>meetbot</code>; <code>app</code> also on <code>edge</code> for <code>/bot_sso/*</code></td></tr>
+    <tr><td><code>postgres</code>, <code>redis</code>, <code>s3</code></td><td>Attendee's database, queue, recording store</td><td>Postgres 15.3, Redis 7, SeaweedFS</td><td><code>meetbot</code> only</td></tr>
+    <tr><td>outside compose</td><td>Gemma 4 for hard speech (optional)</td><td>llama.cpp <code>llama-server</code> on an NVIDIA GPU</td><td>8095 on the host (<code>speech-gpu/setup.sh</code>)</td></tr>
+  </table>
+  <p>No service publishes a port to the host (<code>compose.yaml</code> has no <code>ports:</code>). Only containers on the external <code>edge</code> network (the reverse proxy) reach the gateway, transcriber and Attendee's sign-in pages.</p>
+
+  <h2>How it fits together</h2>
+  <figure><svg viewBox="0 0 1040 460" role="img" aria-label="MeetBot services and how they connect" style="width:100%;height:auto;font-family:-apple-system,Inter,sans-serif"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e8730c"/></marker></defs><rect x="280" y="25" width="570" height="430" rx="14" fill="none" stroke="#8a91a3" stroke-dasharray="6 5"/><text x="840" y="445" text-anchor="end" font-size="12" fill="#8a91a3">private docker network “meetbot”</text><rect x="20" y="170" width="170" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="105.0" y="196.0" text-anchor="middle" font-size="14" font-weight="600">Reverse proxy</text><text x="105.0" y="214.0" text-anchor="middle" font-size="11" fill="#545c70">TLS · “edge” network</text><rect x="300" y="40" width="170" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="385.0" y="66.0" text-anchor="middle" font-size="14" font-weight="600">gateway</text><text x="385.0" y="84.0" text-anchor="middle" font-size="11" fill="#545c70">Node 24 · :8080</text><rect x="300" y="150" width="170" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="385.0" y="176.0" text-anchor="middle" font-size="14" font-weight="600">./archive</text><text x="385.0" y="194.0" text-anchor="middle" font-size="11" fill="#545c70">one folder per call</text><rect x="300" y="260" width="170" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="385.0" y="286.0" text-anchor="middle" font-size="14" font-weight="600">transcriber</text><text x="385.0" y="304.0" text-anchor="middle" font-size="11" fill="#545c70">Node 24 · :8081</text><rect x="300" y="380" width="170" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="385.0" y="406.0" text-anchor="middle" font-size="14" font-weight="600">embedder</text><text x="385.0" y="424.0" text-anchor="middle" font-size="11" fill="#545c70">Python · :8090</text><rect x="600" y="40" width="220" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="710.0" y="66.0" text-anchor="middle" font-size="14" font-weight="600">Attendee app</text><text x="710.0" y="84.0" text-anchor="middle" font-size="11" fill="#545c70">Django API · :8000</text><rect x="600" y="150" width="220" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="710.0" y="176.0" text-anchor="middle" font-size="14" font-weight="600">worker · scheduler · streamer</text><text x="710.0" y="194.0" text-anchor="middle" font-size="11" fill="#545c70">the bots (headless Chrome)</text><rect x="600" y="260" width="220" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="710.0" y="286.0" text-anchor="middle" font-size="14" font-weight="600">postgres · redis · s3</text><text x="710.0" y="304.0" text-anchor="middle" font-size="11" fill="#545c70">Attendee state, recordings</text><rect x="880" y="380" width="150" height="60" rx="10" fill="#fff4e8" stroke="#1b1f2a" stroke-width="1.5"/><text x="955.0" y="406.0" text-anchor="middle" font-size="14" font-weight="600">llama-server</text><text x="955.0" y="424.0" text-anchor="middle" font-size="11" fill="#545c70">host GPU · :8095</text><line x1="190" y1="190" x2="298" y2="80" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="225" y="118" text-anchor="middle" font-size="11" fill="#c05f08">/meeting/*</text><line x1="190" y1="210" x2="298" y2="285" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="230" y="270" text-anchor="middle" font-size="11" fill="#c05f08">/meeting/t/*</text><path d="M105 170 C105 5, 710 0, 710 38" fill="none" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="420" y="18" text-anchor="middle" font-size="11" fill="#c05f08">/bot_sso/* (Meet bot sign-in)</text><line x1="470" y1="62" x2="598" y2="62" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="534.0" y="56.0" text-anchor="middle" font-size="11" fill="#c05f08">REST /bots</text><line x1="598" y1="175" x2="472" y2="92" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="540" y="150" text-anchor="middle" font-size="11" fill="#c05f08">ws /ingest · /hook</text><line x1="385" y1="100" x2="385" y2="148" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="393" y="128" text-anchor="start" font-size="11" fill="#c05f08">writes</text><line x1="385" y1="210" x2="385" y2="258" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="393" y="238" text-anchor="start" font-size="11" fill="#c05f08">reads (:ro)</text><line x1="385" y1="320" x2="385" y2="378" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="393" y="352" text-anchor="start" font-size="11" fill="#c05f08">/transcribe · /embed</text><line x1="710" y1="210" x2="710" y2="258" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><line x1="470" y1="410" x2="878" y2="410" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="674.0" y="404.0" text-anchor="middle" font-size="11" fill="#c05f08">GEMMA_URL (optional)</text></svg><figcaption>The services and the main calls between them (compose.yaml, gateway/server.mjs, transcriber/server.mjs). Not drawn: the gateway also calls the embedder for <code>/tts</code> and <code>/denoise</code>. Orange box: outside compose, optional.</figcaption></figure>
+  <pre>
+reverse proxy with TLS (external docker network "edge", example: examples/Caddyfile)
+   /meeting/t/*  ─▶ meetbot-transcriber:8081   (prefix stripped)
+   /meeting/*    ─▶ meetbot-gateway:8080       (prefix stripped, uploads up to 60 MB)
+   /bot_sso/*    ─▶ meetbot-attendee:8000      (Google Meet bot sign-in only)
+
+private docker network "meetbot"
+   gateway ──REST──▶ app:8000/api/v1            create bots, speak, chat, leave (Token ATTENDEE_API_KEY)
+   worker  ──ws────▶ gateway /ingest/:id/…      live audio per person, mixed audio, video (key INGEST_KEY)
+   app     ──POST──▶ gateway /hook/:id          state, chat, joins/leaves, speech, screen share (key INGEST_KEY)
+   gateway ──REST──▶ app /bots/:id/recording    when the call ends: get the recording's address in s3 (SeaweedFS :8333),
+                                                download it, trim it, save recording.mp4
+   gateway ──writes─▶ ./archive/&lt;date&gt;-&lt;call&gt;/   ◀──reads (read-only)── transcriber
+   transcriber ─────▶ embedder:8090 /transcribe, /embed
+   gateway ─────────▶ embedder:8090 /tts (speak), /denoise (room recordings)
+   embedder ────────▶ GEMMA_URL (llama-server on the host GPU), optional</pre>
+  <p>The archive folder is the contract between the two Node services: the gateway writes it (<code>ARCHIVE_DIR</code>, mounted read-write in <code>gateway</code>) and the transcriber only reads it (mounted <code>:ro</code>). The transcriber never calls the gateway: compose gives it <code>GATEWAY_URL</code>, but no code reads it. It learns that a call is live from <code>call.json</code> in the archive, and by default waits with local speech-to-text until no bot call is live (<code>work()</code> in <code>transcriber/server.mjs</code>). The gateway refuses <code>/ingest</code> and <code>/hook</code> requests that carry an <code>X-Forwarded-For</code> header, that is, that came through the proxy (<code>viaEdge()</code> in <code>gateway/server.mjs</code>), and requests without the <code>INGEST_KEY</code>.</p>
+
+  <h2>The services in detail</h2>
+  <table>
+    <tr><th>Service</th><th>Files (lines)</th><th>Build</th></tr>
+    <tr><td>gateway</td><td><code>gateway/server.mjs</code> (655): calls, archive, webhooks, ingest, MCP, routing · <code>rooms.mjs</code> (1136): rooms, people, devices, uploads, recordings · <code>calendar.mjs</code> (168) · <code>trim.mjs</code> (113) · <code>public/</code>: <code>calendar.html</code> (482), <code>calls.html</code> (280), <code>rooms.html</code> (456), <code>device/index.html</code> (592)</td><td><code>gateway/Dockerfile</code>: <code>node:24-bookworm-slim</code> + <code>ffmpeg</code>, <code>npm install</code> (only <code>ws</code>)</td></tr>
+    <tr><td>transcriber</td><td><code>transcriber/server.mjs</code> (471): archive watcher, speech-to-text queue, speakers, routing, MCP · <code>meetingdata.mjs</code> (100): timeline, captions, labels, notes · <code>drive.mjs</code> (97) · <code>public/</code>: <code>transcript.html</code> (305), <code>meeting.html</code> (526)</td><td><code>transcriber/Dockerfile</code>: <code>node:24-bookworm-slim</code>, no packages</td></tr>
+    <tr><td>embedder</td><td><code>embedder/server.py</code> (390): a <code>ThreadingHTTPServer</code> with <code>/embed</code>, <code>/transcribe</code>, <code>/denoise</code>, <code>/tts</code> and a status page</td><td><code>embedder/Dockerfile</code>: <code>python:3.11-slim</code>, CPU PyTorch, SpeechBrain, transformers, onnxruntime, faster-whisper, kokoro-onnx, silero-vad, noisereduce, nara_wpe, the <code>deep-filter</code> 0.5.6 binary</td></tr>
+    <tr><td>shared</td><td><code>shared/kit.mjs</code> (158): login cookie, bearer token, login page, JSON helpers, the MCP server, PCM-to-WAV · <code>shared/google.mjs</code> (43): Google service-account client · <code>shared/ui.css</code> (337) + <code>ui.js</code> (246): the look, top bar, command palette · <code>shared/qrcode.js</code>: QR codes</td><td>Copied into <code>gateway/</code> and <code>transcriber/</code> by <code>prepare.sh</code> before every build; the copies are git-ignored</td></tr>
+  </table>
+
+  <h3>Resource limits set in compose</h3>
+  <ul>
+    <li><code>worker</code>: Celery with <code>--concurrency 3</code> (up to three bots at once), <code>shm_size: 1gb</code>, Chrome sandbox off (<code>ENABLE_CHROME_SANDBOX: "false"</code>).</li>
+    <li><code>embedder</code>: <code>mem_limit: 5g</code>, <code>THREADS: "6"</code>, models unload after <code>IDLE_SEC: "600"</code>, <code>WHISPER_MODEL: small</code>, <code>STT_INDIC_DEFAULT: gu</code>, <code>STT_PIPELINE</code> default <code>hybrid</code>.</li>
+    <li><code>streamer</code>: one web page at a time, sandbox off, <code>shm_size: 1gb</code>.</li>
+    <li>Every service has <code>restart: unless-stopped</code>.</li>
+  </ul>
+
+  <h2>Speech models</h2>
+  <table>
+    <tr><th>Job</th><th>Model</th><th>Where set</th></tr>
+    <tr><td>Cut speech at pauses</td><td>Silero VAD, pieces up to 25 s (<code>STT_MAX_PIECE</code>)</td><td><code>embedder/server.py</code></td></tr>
+    <tr><td>English or Indian language?</td><td>SpeechBrain VoxLingua107</td><td><code>embedder/server.py</code></td></tr>
+    <tr><td>English</td><td>faster-whisper <code>small</code>, int8 on CPU</td><td><code>WHISPER_MODEL</code></td></tr>
+    <tr><td>Indian languages</td><td>AI4Bharat IndicConformer 600M (a public copy, <code>IC_MODEL</code>)</td><td><code>embedder/server.py</code> line 43</td></tr>
+    <tr><td>When IndicConformer returns too little (under 4 characters a second)</td><td>Gemma 4 E2B through <code>GEMMA_URL</code></td><td><code>STT_GEMMA_DENSITY</code></td></tr>
+    <tr><td>Who is speaking</td><td>SpeechBrain ECAPA, 192 numbers per sentence</td><td><code>/embed</code></td></tr>
+    <tr><td>The bot's voice</td><td>Kokoro 82M (ONNX): English <code>af_heart</code>, Hindi <code>hf_alpha</code></td><td><code>VOICES</code>, line 326</td></tr>
+    <tr><td>Noise and echo in room recordings</td><td>DeepFilterNet 3, nara_wpe, noisereduce</td><td><code>/denoise</code></td></tr>
+  </table>
+  <p>Optional paid alternative: Sarvam for speech-to-text (<code>STT_ENGINE=sarvam</code>, model <code>saaras:v4</code>) and text-to-speech (<code>TTS_ENGINE=sarvam</code>, <code>bulbul:v3</code>).</p>
+
+  <h2>Front end</h2>
+  <p>Plain HTML pages with the JavaScript written inside them. No framework, no bundler, no build step: the services serve <code>public/</code> as files. All pages share the look and the top bar from <code>shared/ui.css</code> and <code>shared/ui.js</code> (dark theme). The Recorder (<code>gateway/public/device/</code>) is an installable web app: <code>manifest.webmanifest</code> and a service worker <code>sw.js</code> let it open without a network.</p>
+
+  <h2>Attendee and its patches</h2>
+  <p>Attendee is cloned into <code>attendee/</code> next to the compose file (mounted at <code>/attendee</code> in its four services) and built into the image <code>meetbot-attendee:local</code>. <code>patches/attendee.sh</code> changes it after every update:</p>
+  <ol>
+    <li>Allow plain <code>ws://</code> stream addresses when <code>ALLOW_INSECURE_WEBSOCKETS=true</code>, so bots stream straight to the gateway inside the private network.</li>
+    <li>Experimental, off: sign the Meet bot in from a saved cookie file (<code>GOOGLE_COOKIES_FILE</code>).</li>
+    <li>Experimental, off: a persistent signed-in Chrome profile (<code>GOOGLE_PROFILE_DIR</code>), one bot at a time.</li>
+    <li>Guest mode ignores that profile.</li>
+    <li>Never wipe the profile's cookies on a sign-in retry.</li>
+    <li>Take <code>SITE_DOMAIN</code> from the environment, so the Meet sign-in pages use the public host name.</li>
+    <li>Click through Google's one-time sign-in prompts during the sign-in.</li>
+  </ol>
+
+  <h2>Patterns in the code</h2>
+  <ul>
+    <li><b>One file per service, no framework.</b> <code>node:http</code> with routing by <code>if (p === '/api/…')</code> and regular expressions.</li>
+    <li><b>SQLite built into Node</b> (<code>node:sqlite</code>, <code>DatabaseSync</code>): <code>gateway.db</code> and <code>transcriber.db</code>. Tables are created with <code>CREATE TABLE IF NOT EXISTS</code>; new columns are added at start-up with <code>ALTER TABLE … ADD COLUMN</code> inside a try/catch. There is no migration tool.</li>
+    <li><b>Files as the hand-off.</b> JSON, JSON-lines and WAV files in the archive connect the gateway to the transcriber; files are written to <code>.tmp</code> and renamed (<code>writeJson()</code> in <code>gateway/server.mjs</code>).</li>
+    <li><b>Hand-written clients.</b> Google (signed JWT, no SDK, <code>shared/google.mjs</code>), Attendee (<code>attendee()</code> in <code>gateway/server.mjs</code>), MCP (<code>handleMcp()</code> in <code>shared/kit.mjs</code>: <code>initialize</code>, <code>ping</code>, <code>tools/list</code>, <code>tools/call</code>, JSON answers, no streaming).</li>
+    <li><b>Background work by timers.</b> The transcriber checks for work every 3 s (<code>setInterval(work, 3000)</code>); the calendar syncs every 60 s; Drive copies every 5 min.</li>
+    <li><b>Comments explain behaviour</b> at the top of each module in short plain English.</li>
+  </ul>
+
+</main>
+</body>
+</html>

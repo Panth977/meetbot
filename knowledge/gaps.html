@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaps</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html" class="on">Gaps</a></nav>
+<main class="doc">
+  <h1>Gaps</h1>
+  <p class="sub">MeetBot · what is missing, unfinished or risky, as of 2026-12-26. Every item has its proof: a file and line in this repository, or a command and what it printed.</p>
+
+  <iframe class="video" title="Video: Gaps" src="assets/gaps.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">The unmerged sign-on branch, the work left uncommitted, the missing tests, and the weak defaults.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Gap</th><th>Kind</th><th>Proof</th></tr>
+    <tr><td>Single sign-on branch <code>sso-oidc</code> not merged; merging conflicts in <code>gateway/server.mjs</code></td><td>Unfinished</td><td><code>git merge-tree --write-tree main sso-oidc</code></td></tr>
+    <tr><td>Uncommitted files: <code>gateway/oidc.mjs</code> here, <code>core</code> in the Attendee checkout</td><td>Repository state</td><td><code>git status</code></td></tr>
+    <tr><td>No unit tests, no CI; the two tests need the live server and are checked by eye</td><td>Quality</td><td><code>tests/</code>, no <code>.github/</code></td></tr>
+    <tr><td>Signing secrets fall back to <code>'dev-secret'</code></td><td>Security</td><td><code>shared/kit.mjs:7</code>, <code>gateway/rooms.mjs:89</code></td></tr>
+    <tr><td>No limit on login attempts</td><td>Security</td><td><code>shared/kit.mjs:43-45</code></td></tr>
+    <tr><td>Version 0.1.0 hard-coded in 4 places, never bumped; first tag <code>v0.1.0</code> only at setup</td><td>Process</td><td><code>gateway/server.mjs:33</code>, <code>transcriber/server.mjs:25</code>, both <code>package.json:3</code></td></tr>
+    <tr><td>34 settings read by the code have no entry in <code>.env.example</code> or <code>compose.yaml</code></td><td>Docs</td><td>see below</td></tr>
+    <tr><td>Zoom not set up on the devbox; Webex only detected</td><td>Unfinished</td><td><code>gateway/server.mjs:70-71</code>, <code>:193</code></td></tr>
+    <tr><td>Nothing ever deletes old recordings</td><td>Operations</td><td>no retention code in <code>gateway/</code> or <code>transcriber/</code></td></tr>
+  </table>
+
+  <h2>Unfinished work</h2>
+  <h3>Single sign-on (OpenID Connect), branch <code>sso-oidc</code></h3>
+  <ul>
+    <li>One commit, <code>60ca600</code> (2026-12-05), "Single sign-on (OpenID Connect), set up by the admin in the app", on the local and the remote branch. It branches from <code>30db522</code>; <code>main</code> has 8 commits since (Gemma hybrid, People, Recorder, trimming…).</li>
+    <li>Against its base it changes 12 files, +739 −24: new <code>gateway/sso.mjs</code>, <code>shared/oidc.mjs</code>, <code>gateway/public/settings.html</code>, <code>tests/sso.test.mjs</code> (227 lines, the only unit-style test in the project), and edits to <code>shared/kit.mjs</code>, <code>gateway/server.mjs</code>, <code>prepare.sh</code>, <code>README.md</code> (<code>git diff --stat 30db522 sso-oidc</code>).</li>
+    <li>A merge into today's <code>main</code> would auto-merge everything except one conflict in <code>gateway/server.mjs</code> (<code>git merge-tree --write-tree --name-only main sso-oidc</code>, read-only; nothing was merged). An earlier version of this page said a merge would delete the Rooms/People work: that was wrong (it compared the two branch tips, not a merge).</li>
+  </ul>
+  <h3>Platforms</h3>
+  <ul>
+    <li><b>Zoom</b>: the gateway sends Zoom settings (<code>gateway/server.mjs:193</code>, <code>ZOOM_SDK</code> default <code>web</code>, on-behalf-of token when <code>ZOOM_USER_ID</code> is set) and <code>bootstrap.py</code> stores Zoom OAuth credentials, but the live devbox has no Zoom app or OBF connection. Since 2026-03-02 Zoom only lets the bot stay while its owner is in the call.</li>
+    <li><b>Webex</b>: links are recognised (<code>gateway/server.mjs:71</code>) and passed to Attendee; MeetBot has no Webex-specific code, docs or test.</li>
+    <li><b>Gujarati speech output</b>: local text-to-speech (Kokoro) speaks only <code>en</code> and <code>hi</code> (<code>embedder/server.py:17</code>); Gujarati needs the paid Sarvam engine.</li>
+  </ul>
+
+  <h2>Work left uncommitted (leave it as it is)</h2>
+  <table>
+    <tr><th>Path</th><th>What it is</th><th>Proof</th></tr>
+    <tr><td><code>gateway/oidc.mjs</code> (9 055 bytes, 2026-12-05)</td><td>Untracked. Byte-for-byte the same as <code>shared/oidc.mjs</code> on the <code>sso-oidc</code> branch: the branch's <code>prepare.sh</code> copies it there and the branch's <code>.gitignore</code> ignores it. It is a leftover build copy from working on that branch, not new work. Nothing on <code>main</code> imports it.</td><td><code>git show sso-oidc:shared/oidc.mjs | diff -q - gateway/oidc.mjs</code> → identical; <code>git show sso-oidc:prepare.sh</code></td></tr>
+    <tr><td><code>attendee/core</code> (61 952 000 bytes, 2026-11-26)</td><td>Untracked in the Attendee checkout: an ELF core dump of <code>ffmpeg</code> run under Rosetta, from the first Mac prototype. Not MeetBot's code.</td><td><code>file attendee/core</code> → "ELF 64-bit LSB core file, ARM aarch64 … from '/mnt/lima-rosetta/rosetta /usr/bin/ffmpeg …'"</td></tr>
+    <tr><td><code>MeetBot/</code> (the folder around <code>devbox/</code>)</td><td>Not a git repository; the stopped prototype there is in no repository. Not part of the product.</td><td><code>ls MeetBot/.git</code> → No such file or directory</td></tr>
+  </table>
+
+  <h2>Quality and process</h2>
+  <ul>
+    <li><b>No unit tests, no CI.</b> <code>tests/</code> has <code>e2e-meet.mjs</code> (drives a real Google Meet from a signed-in Chromium on the server) and <code>two-voices.sh</code> (writes a synthetic call into the live archive). Neither asserts the transcript; both are checked by eye. <code>package.json</code> files have no <code>test</code> script; there is no <code>.github/</code>. Rooms, people, uploads, the calendar and Drive have no test at all.</li>
+    <li><b>The e2e test header is out of date</b>: it says it exercises "speak / chat / image" (<code>tests/e2e-meet.mjs:3</code>) but no image is sent.</li>
+    <li><b>The benchmark cannot be rerun from a clone</b>: its test sets <code>bench/set/*.json</code> and WAVs are not in the repository (<code>bench/README.md:61</code>).</li>
+    <li><b>No schema migrations</b>: tables are created with <code>CREATE TABLE IF NOT EXISTS</code> and columns added with <code>ALTER TABLE … ADD COLUMN</code> inside try/catch at start-up (e.g. <code>gateway/server.mjs:38-41</code>, <code>gateway/rooms.mjs:65-71</code>).</li>
+    <li><b>Version</b> <code>0.1.0</code> sits in <code>gateway/package.json:3</code>, <code>transcriber/package.json:3</code>, <code>gateway/server.mjs:33</code>, <code>transcriber/server.mjs:25</code>; the only tag is <code>v0.1.0</code>, made at setup (2026-12-26); there is no changelog.</li>
+    <li><b>Settings without docs</b>: 44 environment variables read by the code are not in <code>.env.example</code>; 10 of them are set in <code>compose.yaml</code> (<code>ARCHIVE_DIR DB_PATH EMBEDDER_URL ATTENDEE_URL PUBLIC_BASE SELF_URL THREADS IDLE_SEC WHISPER_MODEL STT_INDIC_DEFAULT</code>), the other 34 only have defaults in code: <code>CAL_JOIN_EARLY_MS CAL_SYNC_MS DEEP_FILTER DEVICE_SECRET DF_ATTEN_DB DRIVE_IMPORT_MS DRIVE_ROOT DRIVE_SYNC_MS GOOGLE_LOGIN_MODE GOOGLE_SA_FILE IC_MODEL LIVE_QUIET_MS LIVE_SNAP_MS MEETBOT_TZ MIN_SPLIT_MS PORT STT_DENOISE STT_DURING_CALLS STT_GEMMA_DENSITY STT_LANG STT_MAX_PIECE STT_MODE STT_MODEL TRIM_EMPTY TRIM_EMPTY_S TRIM_IGNORE_NAMES TRIM_PAD_S TTS_VOICE TZ VOICE_MATCH VOICE_SAME VOICE_SPLIT ZOOM_SDK ZOOM_USER_ID</code> (found with <code>grep process.env / os.environ.get</code> over the services, compared with <code>.env.example</code>).</li>
+    <li><b>Old names in comments</b>: the gateway says "Mounted at /calls" (<code>gateway/server.mjs:9</code>), the transcriber says "Editor GUI at /transcript" (<code>transcriber/server.mjs:7</code>) and its <code>package.json</code> description says "Sarvam speech-to-text" (<code>transcriber/package.json:6</code>). The app lives at <code>/meeting/</code> and <code>/meeting/t/</code> and transcribes locally by default.</li>
+    <li><b>Compose mounts a folder that is not in the repository</b>: the worker mounts <code>./tools:/tools:ro</code> (<code>compose.yaml:40</code>); <code>tools</code> does not exist, so Docker creates an empty one.</li>
+    <li><b><code>deploy.sh</code> copies <code>local/</code></b> (personal, git-ignored notes) to the server: its rsync excludes <code>.env attendee data archive build.log .git</code> only (<code>deploy.sh:9</code>). It also deploys uncommitted changes, since nothing checks git.</li>
+  </ul>
+
+  <h2>Security</h2>
+  <ul>
+    <li><b>Weak default secrets</b>: the login cookie is signed with <code>SESSION_SECRET</code>, else <code>'dev-secret'</code> (<code>shared/kit.mjs:7</code>); device tokens with <code>DEVICE_SECRET</code>, else <code>SESSION_SECRET</code>, else <code>'dev-secret'</code> (<code>gateway/rooms.mjs:89</code>). A server started without these could have its cookies and device tokens forged. <code>.env.example</code> leaves <code>SESSION_SECRET</code> empty and does not list <code>DEVICE_SECRET</code>.</li>
+    <li><b>No login throttling</b>: <code>checkLogin</code> compares user and password with nothing counting failures (<code>shared/kit.mjs:43-45</code>). The cookie itself is <code>HttpOnly; Secure; SameSite=Lax</code> (<code>:48</code>).</li>
+    <li><b>One admin user</b> (<code>ADMIN_USER</code>/<code>ADMIN_PASS</code>), no roles; the only edit history is the transcript <code>history</code> table.</li>
+    <li><b>Device tokens never expire</b>: they are derived from the device id and a generation number and stay valid until rotated (<code>gateway/rooms.mjs:89-99</code>, <code>rotate</code> <code>:215</code>). A printed QR code is a standing credential.</li>
+    <li>Attendee's Postgres password is fixed in <code>compose.yaml:80</code> (private network only).</li>
+  </ul>
+
+  <h2>Operations</h2>
+  <ul>
+    <li><b>No retention</b>: archive folders, recordings and database rows are kept forever; the only deletions in the services are temporary files (e.g. <code>gateway/server.mjs:249</code>, <code>:400-407</code>). Disk use grows with every call.</li>
+    <li><b>Transcripts arrive after the call</b> by default: with local speech-to-text the transcriber waits until no bot is in a call unless <code>STT_DURING_CALLS=true</code> (<code>transcriber/server.mjs:249</code>).</li>
+    <li><b>RAM limits how many bots</b> can be in calls at once (the worker runs 3; the devbox has 7 GB).</li>
+  </ul>
+
+  <h2>Limits of the product (not bugs)</h2>
+  <ul>
+    <li>Google Meet guests must be admitted every time; a signed-in Workspace bot from outside the meeting's organisation is admitted once per meeting.</li>
+    <li>Teams meetings that block anonymous users need <code>TEAMS_LOGIN=true</code> and a bot Microsoft 365 login.</li>
+    <li>Telling apart several people on one microphone works on clean audio; real rooms are harder. Phones cannot share their screen from the Recorder.</li>
+    <li>Recording people may need their consent; Attendee's Elastic License 2.0 forbids offering MeetBot to others as a hosted service.</li>
+  </ul>
+
+</main>
+</body>
+</html>

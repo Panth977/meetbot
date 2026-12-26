@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Data</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html" class="on">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Data</h1>
+  <p class="sub">MeetBot · what is stored, where, in what shape, and which setting changes what. Paths are on the server under the compose folder (the devbox uses <code>~/srv/meetbot</code>); code paths are relative to the repository root.</p>
+
+  <iframe class="video" title="Video: Data" src="assets/data.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">Follow one call's data: the gateway writes the archive folder live, the transcriber reads it into SQLite, Drive gets a copy (about 1½ minutes).</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Store</th><th>Holds</th><th>Written by</th><th>On the server</th></tr>
+    <tr><td>Archive folder per call</td><td>Everything a call or session produced: metadata, events, chat, people, one WAV per sentence, the recording</td><td>gateway (<code>gateway/server.mjs</code>, <code>gateway/rooms.mjs</code>, <code>gateway/trim.mjs</code>)</td><td><code>archive/&lt;UTC date&gt;-&lt;call id&gt;/</code></td></tr>
+    <tr><td><code>gateway.db</code> (SQLite)</td><td>Calls, calendar, rooms, people, devices, tracks, device commands, imports</td><td>gateway</td><td><code>data/gateway/gateway.db</code></td></tr>
+    <tr><td><code>transcriber.db</code> (SQLite)</td><td>Meetings, lines, speakers and voiceprints, history, labels, notes, Drive bookkeeping</td><td>transcriber</td><td><code>data/transcriber/transcriber.db</code></td></tr>
+    <tr><td>Gateway state files</td><td>Speech clips for devices, upload pieces</td><td>gateway</td><td><code>data/gateway/blobs/</code>, <code>data/gateway/uploads/</code></td></tr>
+    <tr><td>Attendee stores</td><td>Attendee's database, queue, raw recordings (S3)</td><td>Attendee</td><td><code>data/postgres</code>, <code>data/redis</code>, <code>data/s3</code></td></tr>
+    <tr><td>Models</td><td>Speech model weights, downloaded on first use</td><td>embedder</td><td><code>data/models</code></td></tr>
+    <tr><td>Secrets</td><td>Passwords, tokens, keys, settings</td><td>you</td><td><code>.env</code>, <code>data/google/sa.json</code>, <code>data/sso/</code></td></tr>
+    <tr><td>Google Drive</td><td>A copy of finished meetings</td><td>transcriber (<code>transcriber/drive.mjs</code>)</td><td>the bot's My Drive › <code>MeetBot/</code></td></tr>
+  </table>
+  <p>The gateway mounts <code>archive/</code> read-write, the transcriber read-only (<code>compose.yaml</code>). Nothing else is shared between them: the archive folder is the hand-off.</p>
+
+  <h2>The archive folder</h2>
+  <p>Created when a call is joined (<code>join()</code> in <code>gateway/server.mjs</code>) or a room/person session starts (<code>gateway/rooms.mjs</code>), named <code>&lt;YYYY-MM-DD in UTC&gt;-&lt;call id&gt;</code>. Files are written as things happen; JSON files are replaced atomically (written to <code>.tmp</code>, then renamed: <code>writeJson()</code>).</p>
+  <table>
+    <tr><th>File</th><th>Fields / content</th><th>Written in</th></tr>
+    <tr><td><code>call.json</code></td><td><code>id, url, platform, bot_name, state, bot_id, title, calendar_event_id, recording_start_ms, created_at, joined_at, ended_at, error, folder, live</code>; room/person sessions also <code>room_id, started_by</code>. Rewritten on every state change.</td><td><code>saveMeta()</code> / <code>publicCall()</code></td></tr>
+    <tr><td><code>events.jsonl</code></td><td>One JSON per line. Attendee webhooks as <code>{type: &lt;trigger&gt;, at, data}</code> (e.g. <code>bot.state_change</code> with <code>new_state</code>; <code>participant_events.*</code> with <code>event_type</code> join, leave, speech_start/stop, screenshare_start/stop). Bot actions <code>{type: "emit", kind, how, text, url, at}</code>. After the call: <code>recording_saved {bytes, trimmed_s, pieces}</code>, <code>recording_dropped {reason, seconds}</code> or <code>recording_missing</code>. Rooms add <code>room.duplicate_dropped</code>, <code>room.upload</code> and device joins / screen shares.</td><td><code>onHook()</code>, <code>emit()</code>, <code>finish()</code>; <code>rooms.mjs</code></td></tr>
+    <tr><td><code>chat.jsonl</code></td><td>Meeting chat: <code>{text, sender_name, sender_uuid, to, timestamp_ms}</code>; the bot's own messages <code>{type: "msg", text, at, from_bot: true, sender_name}</code>.</td><td><code>onHook()</code>, <code>msg()</code></td></tr>
+    <tr><td><code>participants.json</code></td><td>Object keyed by participant id: <code>{name, user_uuid, is_host, joined_at, left_at}</code>.</td><td><code>onHook()</code></td></tr>
+    <tr><td><code>audio/&lt;participant&gt;/&lt;start-ms&gt;.wav</code></td><td>One sentence of one person, 16-bit mono 16 kHz. Cut after 0.7 s of quiet or at 25 s; under 0.4 s dropped.</td><td><code>feed()</code>, <code>closeUtt()</code></td></tr>
+    <tr><td><code>utterances.jsonl</code></td><td>One line per WAV: <code>{participant_uuid, name, start_ms, end_ms, file}</code> (wall-clock ms).</td><td><code>closeUtt()</code>; rooms in <code>rooms.mjs</code></td></tr>
+    <tr><td><code>recording.mp4</code></td><td>The whole call, copied from Attendee's S3 after the call (tries every 15 s, up to 40 times), with empty stretches cut. Room and person sessions: built by the gateway from the devices' tracks.</td><td><code>finish()</code>; <code>rooms.mjs</code></td></tr>
+    <tr><td><code>trim.json</code></td><td><code>{version, t0, original_s, trimmed_s, removed_s, empty_s, pad_s, segments: [{from_ms, to_ms, at}]}</code>, or <code>{empty: true, reason: "nobody joined", original_s}</code> when the recording was not kept.</td><td><code>trimRecording()</code> in <code>gateway/trim.mjs</code></td></tr>
+    <tr><td><code>media/</code> (rooms, people)</td><td>Raw device tracks: <code>&lt;device&gt;-mic-&lt;anchor ms&gt;.pcm</code> (raw PCM) and <code>&lt;device&gt;-&lt;cam|screen|av|audio&gt;-&lt;seg&gt;.&lt;webm|mp4&gt;</code> (MediaRecorder chunks appended in order).</td><td><code>rooms.mjs</code></td></tr>
+  </table>
+  <p>Times: everything is wall-clock milliseconds. The meeting view turns them into seconds of the video through <code>recording_start_ms</code> and <code>trim.json</code> (see <a href="meeting-view.html">Meeting view</a>).</p>
+
+  <h2><code>gateway.db</code></h2>
+  <p>Opened with Node's built-in <code>node:sqlite</code> at <code>DB_PATH</code> (default <code>/state/gateway.db</code>, mounted from <code>data/gateway/</code>).</p>
+  <table>
+    <tr><th>Table</th><th>Columns</th><th>Created in</th></tr>
+    <tr><td><code>calls</code></td><td><code>id, bot_id, url, platform, bot_name, state, created_at, joined_at, ended_at, dir, error, options, title, calendar_event_id, recording_start_ms, room_id, started_by, day</code></td><td><code>gateway/server.mjs</code>, extra columns in <code>rooms.mjs</code></td></tr>
+    <tr><td><code>cal_events</code></td><td><code>id, series_id, title, start_ms, end_ms, all_day, meet_url, organizer, attendees, status</code> (pending / approved / declined), <code>decided_by, call_id, cancelled, html_link, updated_at, source</code></td><td><code>gateway/calendar.mjs</code></td></tr>
+    <tr><td><code>cal_rules</code></td><td><code>series_id, decision, at</code>: a decision for every instance of a recurring meeting</td><td><code>gateway/calendar.mjs</code></td></tr>
+    <tr><td><code>cal_sources</code></td><td><code>id, name, mode</code> (auto / ask), <code>added_at, error, last_sync</code>: followed calendars</td><td><code>gateway/calendar.mjs</code></td></tr>
+    <tr><td><code>rooms</code></td><td><code>id, name, mic_mode</code> (default loudest), <code>idle_stop_min</code> (10), <code>created_at, clean</code> (default noise), <code>kind</code> (room / person), <code>drive_folder, drive_name</code></td><td><code>gateway/rooms.mjs</code></td></tr>
+    <tr><td><code>devices</code></td><td><code>id, room_id, name, caps, gen</code> (token generation, raised on rotate), <code>created_at, last_seen, info, enabled</code></td><td><code>gateway/rooms.mjs</code></td></tr>
+    <tr><td><code>tracks</code></td><td><code>call_id, device_id, kind, seg, mime, file, start_ms, end_ms, bytes, next_seq</code></td><td><code>gateway/rooms.mjs</code></td></tr>
+    <tr><td><code>commands</code></td><td><code>seq, device_id, type, body, created_at, acked_at, result</code></td><td><code>gateway/rooms.mjs</code></td></tr>
+    <tr><td><code>imports</code></td><td><code>id, room_id, device_id, source, ref, name, mime, status, error, call_id, start_ms, end_ms, bytes, hint, created_at, done_at</code></td><td><code>gateway/rooms.mjs</code></td></tr>
+  </table>
+
+  <h2><code>transcriber.db</code></h2>
+  <p>At <code>DB_PATH</code> (default <code>/state/transcriber.db</code>, from <code>data/transcriber/</code>), WAL mode.</p>
+  <table>
+    <tr><th>Table</th><th>Columns</th><th>Created in</th></tr>
+    <tr><td><code>meetings</code></td><td><code>id, folder, url, platform, title, started_at, ended_at, state, utt_offset</code> (how far <code>utterances.jsonl</code> was read), <code>updated_at, recording_start_ms, calendar_event_id</code></td><td><code>transcriber/server.mjs</code>, <code>meetingdata.mjs</code></td></tr>
+    <tr><td><code>speakers</code></td><td><code>id, name, centroid</code> (voiceprint, 192 float32), <code>n</code> (voice samples), <code>created_at, merged_into</code></td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>meeting_speakers</code></td><td><code>meeting_id, participant_uuid, platform_name, speaker_id, method</code> (name / voice / new / manual), <code>score</code></td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>lines</code></td><td><code>id, meeting_id, participant_uuid, speaker_id, start_ms, end_ms, file</code> (unique), <code>text, lang, status</code> (pending / done / empty / failed), <code>edited, embedding, error, tries, updated_at, voice</code> (how the speaker was chosen)</td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>history</code></td><td><code>id, line_id, speaker_id, at, field</code> (text / speaker / speaker_name / merge), <code>old, new, by</code></td><td><code>transcriber/server.mjs</code></td></tr>
+    <tr><td><code>labels</code></td><td><code>id, meeting_id, t, dur, text, color, by, created_at, updated_at</code></td><td><code>transcriber/meetingdata.mjs</code></td></tr>
+    <tr><td><code>notes</code></td><td><code>meeting_id, markdown, updated_at, by</code></td><td><code>transcriber/meetingdata.mjs</code></td></tr>
+    <tr><td><code>drive_files</code></td><td><code>meeting_id, name, file_id, sha, at</code></td><td><code>transcriber/drive.mjs</code></td></tr>
+    <tr><td><code>drive_kv</code></td><td><code>k, v</code>: root folder id, who it is shared with, folder id per meeting</td><td><code>transcriber/drive.mjs</code></td></tr>
+  </table>
+  <p><b>Schema changes</b> are made at start-up: <code>CREATE TABLE IF NOT EXISTS</code>, then <code>ALTER TABLE … ADD COLUMN</code> inside <code>try {}</code> for columns added later. There is no migration tool and no version number in the database.</p>
+
+  <h2>Google Drive layout</h2>
+  <p><code>My Drive / &lt;DRIVE_ROOT, default MeetBot&gt; / &lt;YYYY-MM-DD HH:MM UTC&gt; · &lt;title&gt; (&lt;call id&gt;) /</code> with <code>recording.mp4</code>, <code>trim.json</code> (if any), <code>transcript.md</code>, <code>transcript.json</code>, <code>notes.md</code>, <code>labels.json</code>, <code>chat.jsonl</code>, <code>events.jsonl</code>, <code>participants.json</code> (<code>archiveMeeting()</code> in <code>transcriber/drive.mjs</code>). Details on <a href="transcripts.html">Transcripts</a>.</p>
+
+  <h2>Secrets and keys</h2>
+  <ul>
+    <li><code>.env</code>: all secrets and settings; template <code>.env.example</code>. Mode 600, never committed (<code>.gitignore</code>), never synced by <code>deploy.sh</code>.</li>
+    <li><code>data/google/sa.json</code>: Google service-account key, mounted read-only into gateway and transcriber (<code>GOOGLE_SA_FILE</code>, default <code>/google/sa.json</code>, read in <code>shared/google.mjs</code>).</li>
+    <li><code>data/sso/</code>: the SAML certificate and key for the signed-in Meet bot (made by <code>google-login.sh</code>).</li>
+    <li>Device tokens are not stored: they are an HMAC of the device id and its <code>gen</code> with <code>DEVICE_SECRET</code> (falls back to <code>SESSION_SECRET</code>, then <code>'dev-secret'</code>; <code>gateway/rooms.mjs</code>).</li>
+  </ul>
+
+  <h2>Settings (environment)</h2>
+  <p>In <code>.env.example</code> (filled in by you): <code>PUBLIC_HOST</code>, <code>EDGE_NETWORK</code>, <code>ADMIN_USER</code>, <code>ADMIN_PASS</code>, <code>SESSION_SECRET</code>, <code>MEETBOT_TOKEN</code>, <code>INGEST_KEY</code>, <code>DJANGO_SECRET_KEY</code>, <code>CREDENTIALS_ENCRYPTION_KEY</code>, <code>ATTENDEE_API_KEY</code>, <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>, <code>BOT_NAME</code>, <code>GOOGLE_LOGIN</code>, <code>GOOGLE_BOT_EMAIL</code>, <code>DRIVE_SHARE_WITH</code>, <code>TEAMS_LOGIN</code>, <code>ZOOM_CLIENT_ID</code>, <code>ZOOM_CLIENT_SECRET</code>, <code>STT_PIPELINE</code>, <code>GEMMA_URL</code>, <code>STT_ENGINE</code>, <code>TTS_ENGINE</code>, <code>SARVAM_API_KEY</code>.</p>
+  <p>Every setting the code reads, with its default when unset:</p>
+  <table>
+    <tr><th>Setting</th><th>Default</th><th>Read in</th><th>In .env.example</th></tr>
+    <tr><td><code>ADMIN_USER</code> / <code>ADMIN_PASS</code></td><td><code>admin</code> / empty</td><td><code>shared/kit.mjs</code></td><td>yes</td></tr>
+    <tr><td><code>SESSION_SECRET</code></td><td><code>dev-secret</code></td><td><code>shared/kit.mjs</code>, <code>gateway/rooms.mjs</code></td><td>yes</td></tr>
+    <tr><td><code>MEETBOT_TOKEN</code></td><td>empty (bearer login off)</td><td><code>shared/kit.mjs</code></td><td>yes</td></tr>
+    <tr><td><code>INGEST_KEY</code></td><td>random per start</td><td><code>gateway/server.mjs</code></td><td>yes</td></tr>
+    <tr><td><code>ATTENDEE_URL</code> · <code>ATTENDEE_API_KEY</code></td><td><code>http://app:8000/api/v1</code> · none</td><td><code>gateway/server.mjs</code></td><td>key only</td></tr>
+    <tr><td><code>ARCHIVE_DIR</code> · <code>DB_PATH</code> · <code>PORT</code></td><td><code>/archive</code> · <code>/state/&lt;service&gt;.db</code> · 8080 / 8081</td><td>both services</td><td>no (compose sets them)</td></tr>
+    <tr><td><code>SELF_URL</code> · <code>PUBLIC_BASE</code> · <code>EMBEDDER_URL</code></td><td><code>http://gateway:8080</code> · empty · <code>http://embedder:8090</code></td><td><code>gateway/server.mjs</code> (and transcriber for <code>EMBEDDER_URL</code>)</td><td>no (compose)</td></tr>
+    <tr><td><code>BOT_NAME</code></td><td><code>Notetaker</code></td><td><code>gateway/server.mjs</code></td><td>yes</td></tr>
+    <tr><td><code>GOOGLE_LOGIN</code> · <code>GOOGLE_LOGIN_MODE</code></td><td>off · <code>always</code></td><td><code>gateway/server.mjs</code></td><td>first only</td></tr>
+    <tr><td><code>TEAMS_LOGIN</code></td><td>off</td><td><code>gateway/server.mjs</code></td><td>yes</td></tr>
+    <tr><td><code>ZOOM_SDK</code> · <code>ZOOM_USER_ID</code></td><td><code>web</code> · none</td><td><code>gateway/server.mjs</code></td><td>no</td></tr>
+    <tr><td><code>TTS_ENGINE</code> · <code>TTS_VOICE</code></td><td><code>local</code> · <code>shubh</code> (Sarvam voice)</td><td><code>gateway/server.mjs</code></td><td>first only</td></tr>
+    <tr><td><code>GOOGLE_SA_FILE</code> · <code>GOOGLE_BOT_EMAIL</code></td><td><code>/google/sa.json</code> · empty</td><td><code>shared/google.mjs</code></td><td>email only</td></tr>
+    <tr><td><code>CAL_SYNC_MS</code> · <code>CAL_JOIN_EARLY_MS</code></td><td>60000 · 60000</td><td><code>gateway/calendar.mjs</code></td><td>no</td></tr>
+    <tr><td><code>TRIM_EMPTY</code> · <code>TRIM_EMPTY_S</code> · <code>TRIM_PAD_S</code> · <code>TRIM_IGNORE_NAMES</code></td><td>on · 10 · 2 · empty</td><td><code>gateway/trim.mjs</code></td><td>no</td></tr>
+    <tr><td><code>MEETBOT_TZ</code></td><td><code>TZ</code>, else <code>Asia/Kolkata</code></td><td><code>gateway/rooms.mjs</code></td><td>no</td></tr>
+    <tr><td><code>DEVICE_SECRET</code></td><td><code>SESSION_SECRET</code></td><td><code>gateway/rooms.mjs</code></td><td>no</td></tr>
+    <tr><td><code>LIVE_QUIET_MS</code> · <code>LIVE_SNAP_MS</code></td><td>60000 · 900000</td><td><code>gateway/rooms.mjs</code></td><td>no</td></tr>
+    <tr><td><code>DRIVE_IMPORT_MS</code></td><td>300000</td><td><code>gateway/rooms.mjs</code></td><td>no</td></tr>
+    <tr><td><code>STT_ENGINE</code> · <code>STT_DURING_CALLS</code></td><td><code>local</code> · off</td><td><code>transcriber/server.mjs</code></td><td>first only</td></tr>
+    <tr><td><code>STT_MODEL</code> · <code>STT_LANG</code> · <code>STT_MODE</code></td><td><code>saaras:v4</code> · <code>unknown</code> · <code>codemix</code></td><td><code>transcriber/server.mjs</code></td><td>no</td></tr>
+    <tr><td><code>VOICE_MATCH</code> · <code>VOICE_SAME</code> · <code>VOICE_SPLIT</code> · <code>MIN_SPLIT_MS</code></td><td>0.72 · 0.5 · 0.3 · 1500</td><td><code>transcriber/server.mjs</code></td><td>no</td></tr>
+    <tr><td><code>SARVAM_API_KEY</code></td><td>none</td><td><code>gateway/server.mjs</code>, <code>transcriber/server.mjs</code></td><td>yes</td></tr>
+    <tr><td><code>DRIVE_SYNC_MS</code> · <code>DRIVE_ROOT</code> · <code>DRIVE_SHARE_WITH</code></td><td>300000 · <code>MeetBot</code> · none</td><td><code>transcriber/drive.mjs</code></td><td>last only</td></tr>
+    <tr><td><code>STT_PIPELINE</code> · <code>GEMMA_URL</code></td><td><code>hybrid</code> · none</td><td><code>embedder/server.py</code></td><td>yes</td></tr>
+    <tr><td><code>THREADS</code> · <code>IDLE_SEC</code> · <code>WHISPER_MODEL</code> · <code>IC_MODEL</code> · <code>STT_INDIC_DEFAULT</code></td><td>4 · 600 · <code>small</code> · public IndicConformer copy · <code>gu</code></td><td><code>embedder/server.py</code></td><td>no (compose sets 6, 600, small, gu)</td></tr>
+    <tr><td><code>STT_GEMMA_DENSITY</code> · <code>STT_MAX_PIECE</code> · <code>STT_DENOISE</code> · <code>DEEP_FILTER</code> · <code>DF_ATTEN_DB</code></td><td>4 · 25 · <code>none</code> · <code>deep-filter</code> · 30</td><td><code>embedder/server.py</code></td><td>no</td></tr>
+  </table>
+
+  <h2>Known gaps</h2>
+  <ul>
+    <li>No migrations, no backups in the code; the archive and the two SQLite files are the only copy apart from Drive.</li>
+    <li>Folder names and Drive folder times use UTC, not local time.</li>
+    <li>44 settings read by the code are not listed in <code>.env.example</code>: 10 are set in <code>compose.yaml</code>, the other 34 only have defaults in the code (list in <a href="gaps.html">Gaps</a>).</li>
+    <li><code>SESSION_SECRET</code> and <code>DEVICE_SECRET</code> fall back to the fixed string <code>dev-secret</code> when unset.</li>
+  </ul>
+
+</main>
+</body>
+</html>

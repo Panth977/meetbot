@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rooms and people</title>
+<link rel="stylesheet" href="assets/doc.css">
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html" class="on">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Rooms and people</h1>
+  <p class="sub">MeetBot · recording a meeting with devices instead of a bot: microphones, cameras and screens in a physical room, or the devices one person wears or carries. Code: <code>gateway/rooms.mjs</code> (1136 lines), screens <code>gateway/public/rooms.html</code> and <code>gateway/public/device/</code>.</p>
+
+  <iframe class="video" title="Video: Rooms and people" src="assets/rooms-and-people.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">How a phone or mic in a room becomes a session, a transcript and one recording.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>What</th><th>In one line</th><th>Where</th></tr>
+    <tr><td>Room (<code>room_…</code>)</td><td>A place with any number of devices. One live session at a time; started and stopped by any device, the web app or an agent.</td><td><code>rooms.mjs</code> <code>create</code>, <code>start</code>, <code>stop</code></td></tr>
+    <tr><td>Person (<code>person_…</code>)</td><td>The same engine for devices one person carries. One session per person per day; no start or stop, devices send while switched on.</td><td><code>rooms.mjs</code> <code>daySession</code></td></tr>
+    <tr><td>Device (<code>dev_…</code>)</td><td>Belongs to one room or person; sends audio, camera and/or screen; has its own token (QR code).</td><td><code>rooms.mjs</code> <code>addDevice</code>, <code>tokenOf</code></td></tr>
+    <tr><td>Session</td><td>A call like any bot call (<code>platform: "room"</code>, <code>call_…</code>), written to the same archive folder, so transcripts, speakers, meeting view, notes, Drive and MCP work unchanged.</td><td><code>rooms.mjs</code> <code>start</code></td></tr>
+    <tr><td>Two mics, one voice</td><td>"Keep loudest" (default) keeps a sentence heard by several mics once, from the loudest mic.</td><td><code>rooms.mjs</code> <code>flushPending</code></td></tr>
+    <tr><td>The recording</td><td>Built after Stop (10 s grace): screen large, cameras beside it, sound from the mic that won most lines, empty stretches cut.</td><td><code>rooms.mjs</code> <code>compose</code></td></tr>
+    <tr><td>Recordings made earlier</td><td>Files from a device, dropped in the app, or found in a watched Drive folder go into the session of the time they were recorded.</td><td><code>rooms.mjs</code> <code>uploadChunk</code>, <code>ingest</code>, <code>driveScan</code></td></tr>
+    <tr><td>Recorder</td><td>A web page that turns a phone, tablet or laptop into a device; installable, can record offline and sync later.</td><td><code>public/device/index.html</code>, <code>sw.js</code></td></tr>
+  </table>
+
+  <h2>Who it is for</h2>
+  <p>The owner, when a meeting happens in a real room (no Meet/Teams/Zoom call to send the bot into), or when they want a day of conversations recorded from a collar mic, a phone or a GoPro. People in the room only need to open the Recorder page from a QR code.</p>
+
+  <h2>Rooms tab and People tab</h2>
+  <figure><img src="assets/shots/rooms-and-people-rooms-live.webp" alt="Rooms tab with Board room live, three devices" style="max-width:100%;border-radius:10px;border:1px solid #e5e7ee"><figcaption class="caption">Rooms tab during a live session (local demo with sample data): Live timer, "Say something in the room", Heard so far, device cards.</figcaption></figure>
+  <p>URLs <code>/meeting/rooms.html</code> and <code>/meeting/people.html</code>. Both are the same file: <code>gateway/server.mjs:629</code> serves <code>rooms.html</code> for <code>/people.html</code>, and the page switches by its path. Elements, all in <code>public/rooms.html</code>:</p>
+  <ul>
+    <li><b>List</b> on the left: rooms (or people) with online count and session count; <b>New room</b> / <b>New person</b>.</li>
+    <li><b>Header</b>: name (click to rename), "3 devices · 1 online · 1 session", a <b>Recording</b> chip while live, <b>Start session</b> / <b>Stop session</b> (rooms) or <b>Start all</b> / <b>Stop all</b> (people), delete.</li>
+    <li><b>Live panel</b> (rooms, while a session runs): Live timer, "started by …", <b>Meeting view</b> link, a <b>Say something in the room (devices play it)</b> box with <b>Send</b>, and <b>Heard so far</b> (lines as they are transcribed).</li>
+    <li><b>Device cards</b>: icon, name, Online/Offline chip, state line ("recording", "on · never connected (scan its QR)"), chips <b>Mic / Camera / Screen</b> (tap to choose what it sends), an input level bar, a noise verdict, and buttons <b>Switch on/off</b> (rooms) or <b>Start/Stop recording</b> (people), QR code, send a command, edit. <b>Add device</b> card.</li>
+    <li><b>Device dialog</b>: name, capabilities, <b>Make a new token?</b> (rotate: "The printed QR code and the old token stop working at once"), recent commands with their acknowledgements, a QR sheet titled "&lt;device&gt; — scan to record".</li>
+    <li><b>Recordings made earlier</b>: <b>Drop recordings here</b> (or click to choose) and a <b>Drive folder link to watch</b> field with <b>Watch</b>.</li>
+    <li><b>Settings</b>: "Two mics hear one voice" <b>Keep loudest</b> / <b>Keep all</b>; "Clean-up" <b>Off</b> / <b>Noise</b> / <b>Noise + echo</b>; rooms: <b>Auto-stop after N</b> minutes; people: "One session per day (&lt;time zone&gt;); finished and put together after midnight."</li>
+    <li><b>Sessions</b> (rooms) or <b>Days</b> (people), newest first, each with its recording and a <b>Rebuild the recording</b> button when not live (<code>POST /api/rooms/sessions/:id/recompose</code>, <code>rooms.mjs:1102</code>).</li>
+  </ul>
+  <figure><img src="assets/shots/people.webp" alt="People tab: Asha with Collar mic and Phone" style="max-width:100%;border-radius:10px;border:1px solid #e5e7ee"><figcaption class="caption">People tab (local demo, sample data): devices with Stop recording, Recordings made earlier, Person settings, Days.</figcaption></figure>
+
+  <h2>Rooms, people and their settings</h2>
+  <table>
+    <tr><th>Setting</th><th>Values (default)</th><th>Proof</th></tr>
+    <tr><td>Mic mode</td><td><code>loudest</code> (default) or <code>all</code></td><td>table default <code>rooms.mjs:65</code>; <code>update</code> <code>:161</code></td></tr>
+    <tr><td>Clean-up of the recording's sound</td><td><code>noise</code> (default, DeepFilterNet), <code>noise+echo</code> (WPE dereverberation then DeepFilterNet), <code>off</code></td><td><code>rooms.mjs:71</code>, <code>:79-80</code></td></tr>
+    <tr><td>Idle auto-stop (rooms)</td><td>10 minutes for a new room, 0 = never, at most 240</td><td><code>rooms.mjs:155</code>, <code>:163</code>; checked every 30 s <code>:997-1011</code></td></tr>
+    <tr><td>Idle auto-stop (people)</td><td>0 (their day ends at midnight)</td><td><code>rooms.mjs:154-155</code></td></tr>
+    <tr><td>Day time zone</td><td><code>MEETBOT_TZ</code>, else <code>TZ</code>, else <code>Asia/Kolkata</code></td><td><code>rooms.mjs:53</code></td></tr>
+  </table>
+  <p>Note: a room session's title uses <code>process.env.TZ</code> (default Asia/Kolkata), not <code>MEETBOT_TZ</code> (<code>rooms.mjs:272</code>).</p>
+
+  <h2>Devices</h2>
+  <ul>
+    <li><b>Capabilities</b> <code>{audio, cam, screen}</code>. Audio is on unless set to <code>false</code> explicitly (<code>cleanCaps</code>, <code>rooms.mjs:196</code>), so a camera added with <code>{cam: true}</code> also has Mic on (visible on the Ceiling camera card above).</li>
+    <li><b>Token</b> <code>mbd_&lt;12 hex&gt;_&lt;generation&gt;_&lt;32 chars&gt;</code>: an HMAC of the device id and its generation with <code>DEVICE_SECRET</code>, else <code>SESSION_SECRET</code>, else <code>'dev-secret'</code> (<code>rooms.mjs:89-99</code>). It is derived, not stored, so the printed QR code stays valid until <b>rotate</b> raises the generation (<code>rotate</code>, <code>:215</code>). Sent as <code>Authorization: Bearer</code> or <code>?token=</code>.</li>
+    <li><b>Online</b> = polled or sent within 45 s, or has an open websocket (<code>ONLINE_MS</code>, <code>rooms.mjs:45</code>, <code>online</code> <code>:113</code>).</li>
+    <li><b>Switched on/off</b> (<code>enabled</code>): a switched-off device is told to send nothing (<code>stateFor</code> <code>:340-361</code>). A device can switch itself: <code>POST /api/dev/enable {on, caps?}</code> (<code>:1040</code>).</li>
+    <li><b>Heartbeat</b> <code>POST /api/dev/hb</code>: level 0–1, what is streaming, and <code>battery</code>, <code>rssi</code>, <code>ua</code>, <code>firmware</code>, <code>ip</code>, <code>note</code> kept on the device (<code>heartbeat</code>, <code>:387-396</code>).</li>
+    <li><b>Noise meter</b>: from the last 30 s of 100 ms levels, speech (90th percentile) over background (10th) in dB; under 12 dB "noisy", under 20 "fair", else "clean"; needs at least 50 samples (<code>noiseOf</code>, <code>:116-122</code>).</li>
+  </ul>
+
+  <h2>Session lifecycle (rooms)</h2>
+  <ol>
+    <li><b>Start</b> (<code>start</code>, <code>rooms.mjs:263-282</code>) from the app (<code>POST /api/rooms/:id/start</code>), a device (<code>POST /api/dev/start</code> or websocket <code>{type:"start"}</code>) or MCP <code>start_room_session</code>. If one is live, that one is returned (idempotent). A new <code>call_…</code> row is written with <code>state = joined_recording</code>, title "&lt;room&gt; · 26 Dec, 01:02", archive folder <code>&lt;UTC date&gt;-&lt;call id&gt;</code>, and <code>started_by</code>.</li>
+    <li><b>Every device learns it</b>: <code>notifyRoom</code> wakes long polls and pushes the new state over <code>/api/dev/ws</code>. The state says <code>record: true</code> and <code>want {audio, cam, screen}</code> (capabilities × switched on).</li>
+    <li><b>Devices send</b>: raw PCM audio or MediaRecorder chunks (below). Audio is cut into sentences, de-duplicated across mics and written as utterances, so the transcriber starts at once.</li>
+    <li><b>Live snapshots</b>: while live, the recording so far is rebuilt when devices have been quiet 60 s after new data (<code>LIVE_QUIET_MS</code>) or every 15 min while they keep sending (<code>LIVE_SNAP_MS</code>), so the meeting view can play it before the end (<code>rooms.mjs:948-963</code>).</li>
+    <li><b>Stop</b> (<code>stopCall</code>, <code>:295-309</code>) from the app, a device, MCP <code>stop_room_session</code>, the call verb <code>leave</code>, or idle auto-stop. Everyone still present gets a leave event, the state becomes <code>ended</code>.</li>
+    <li><b>Grace</b>: devices may still deliver for 10 s (<code>GRACE_MS</code>, <code>:46</code>; accepted in <code>sessionFor</code> <code>:335</code>), because MediaRecorder flushes its last chunk on stop.</li>
+    <li><b>Finalize</b> (<code>:311-320</code>): close every input, wait 1.5 s, write the last held lines (<code>flushPending</code> forced), then <b>compose</b> the recording.</li>
+  </ol>
+
+  <h2>People: one session per day</h2>
+  <ul>
+    <li>The session for a day is created on first use (<code>daySession</code>, <code>rooms.mjs:231-247</code>): title "&lt;name&gt; · Sat, 26 Dec 2026", recording clock from midnight in the day's time zone. A day other than today is created already ended.</li>
+    <li>Devices are told <code>session.id = "day-YYYY-MM-DD"</code> and send whenever switched on (<code>stateFor</code> <code>:353</code>). Live data is refused for days more than 3 days from now: "live data only for today; upload older recordings" (<code>sessionFor</code> <code>:328</code>).</li>
+    <li>Today's session that was stopped early reopens when started again (<code>reopen</code>, <code>:284-288</code>).</li>
+    <li><b>Day over</b>: every 30 s, a live person session whose day is before today and whose devices have been quiet over 60 s is stopped as "day over" and composed (<code>:1001-1005</code>).</li>
+  </ul>
+
+  <h2>What devices send</h2>
+  <table>
+    <tr><th>Way</th><th>How</th><th>Proof</th></tr>
+    <tr><td>Raw PCM, websocket</td><td><code>WS /api/dev/audio?session=&amp;rate=16000</code>: binary 16-bit mono frames; other rates are refused (close 4000). An optional text frame <code>{type:"clock", t, n}</code> places samples on the device's clock.</td><td><code>audioSocket</code> <code>rooms.mjs:555-575</code></td></tr>
+    <tr><td>Raw PCM, POST</td><td><code>POST /api/dev/audio?session=&amp;t=</code>, one chunk per request (up to 32 MB body)</td><td><code>:1035</code>, <code>body</code> <code>:1017</code></td></tr>
+    <tr><td>Media chunks</td><td><code>POST /api/dev/media?session=&amp;track=cam|screen|av|audio&amp;seg=&amp;seq=&amp;t0=&amp;t1=&amp;mime=</code>. A segment must start at <code>seq=0</code>; chunks are appended in order; a resend is ignored; a gap returns <code>409 {next_seq}</code>. <code>av</code> and <code>audio</code> tracks are also decoded by ffmpeg to 16 kHz and transcribed live. <code>POST /api/dev/media/end</code> closes a segment.</td><td><code>mediaIn</code> <code>:581-620</code>, <code>mediaEnd</code> <code>:622-630</code></td></tr>
+  </table>
+  <p><b>Cutting audio into sentences</b> (<code>rooms.mjs:42</code>, <code>feedSeg</code>): 16 kHz; a sentence closes after 700 ms below the loudness threshold (RMS 350) or at 25 s; shorter than 400 ms is dropped. A stream gap over 1.5 s starts a new anchor (<code>:448</code>).</p>
+  <p><b>Two mics, one voice</b> (<code>flushPending</code>, <code>:502-535</code>): each sentence waits 3 s (<code>HOLD_MS</code>) for copies from other mics. In <i>loudest</i> mode a copy is dropped when another mic's copy overlaps it by more than 40 % of the shorter one and is louder (higher average RMS); kept lines stay comparison partners for 30 s (<code>KEEP_MS</code>) so a late far mic is still caught. A drop is logged as <code>room.duplicate_dropped</code> in <code>events.jsonl</code>. <i>All</i> keeps every copy.</p>
+
+  <h2>How the recording is put together</h2>
+  <p><code>compose</code> / <code>composeOnce</code> / <code>composeWindow</code>, <code>rooms.mjs:636-821</code>. One build per session at a time; a request during a build runs again afterwards.</p>
+  <ol>
+    <li>Collect the session's tracks with data. For <code>av</code>/<code>audio</code> files, extract their sound at 48 kHz: that device's sound then comes from its own file, so lips and voice cannot drift (<code>:704-719</code>).</li>
+    <li><b>Islands</b>: the stretches where something was recorded — video tracks, plus mic data (rooms) or only spoken sentences (people). Gaps over <code>TRIM_EMPTY_S</code> (10 s) are left out, 2 s (<code>TRIM_PAD_S</code>) kept each side (<code>islands</code>, <code>:669-682</code>; constants from <code>trim.mjs:19-20</code>). Nothing recorded → a <code>recording_missing</code> event.</li>
+    <li><b>Sound</b>: in <i>loudest</i> mode only the mic that won most lines is used; in <i>all</i> mode every mic is mixed (<code>:723-729</code>). Each raw mic file is cleaned through the embedder's <code>/denoise</code> in 5-minute blocks; on failure the raw mic is used (<code>cleanMic</code>, <code>:655-665</code>, <code>:731-735</code>).</li>
+    <li><b>Picture</b>, per island, at 15 fps on 1280×720 (720×1280 when the only camera is a phone held upright and no screen is shared): a screen share large (1000×562) with cameras in a column beside it; one camera full frame; two cameras side by side; more in a grid (<code>box</code>, <code>:781-789</code>).</li>
+    <li>Video and sound are encoded separately (x264 veryfast CRF 28; AAC 128 kb/s 48 kHz mono), muxed, the islands concatenated into <code>recording.mp4</code>, and <code>trim.json</code> written so transcript and timeline stay in step (<code>:743-761</code>). The final build logs <code>recording_saved</code>.</li>
+  </ol>
+
+  <h2>Recordings made earlier</h2>
+  <ul>
+    <li><b>From a device</b>: <code>POST /api/dev/upload?uid=&amp;seq=&amp;last=1&amp;name=&amp;mime=&amp;t0=&amp;last_modified=</code> with the bytes as the body. The device is told to use 8 MB pieces (<code>stateFor</code> <code>:357</code>); the server accepts up to 64 MB per piece (<code>CHUNK_MAX</code>, <code>:831</code>). The same <code>uid</code> resumes; wrong <code>seq</code> → <code>409 {next_seq}</code>; a finished file returns the existing import.</li>
+    <li><b>From the web app</b>: drag files onto a room or person (<code>POST /api/rooms/:id/upload</code>, same protocol, <code>:1091</code>).</li>
+    <li><b>From Drive</b>: paste a folder link and <b>Watch</b> (<code>setDrive</code>, <code>:169-180</code>; the folder must be shared with the bot account). Every <code>DRIVE_IMPORT_MS</code> (5 min, first scan 30 s after start) new audio/video files are downloaded and imported once each (<code>driveScan</code>, <code>:966-994</code>). Needs Google set up.</li>
+    <li><b>Placing a file</b> (<code>ingest</code>, <code>:890-931</code>): capture time = <code>t0</code> from the sender, else the file's <code>creation_time</code> tag, else <code>last_modified</code> minus its length, else now minus its length. A person's file goes into that day; a room's into the session that overlaps it, else a new ended session titled "… (uploaded)" (<code>roomSessionAt</code>, <code>:249-262</code>). Its sound is cut into sentences and transcribed as "&lt;device&gt; · upload", the person's name, or "Upload".</li>
+    <li>A finished session that received new data is rebuilt once nothing new came in for 90 s (<code>DIRTY_MS</code>, checked every 15 s, <code>:931-943</code>). Imports run one at a time.</li>
+  </ul>
+
+  <h2>Commands to devices</h2>
+  <p><code>POST /api/rooms/:id/commands {type, …, to?: online|audio|cam|screen}</code> or <code>POST /api/devices/:id/commands</code>, MCP <code>send_device_command</code> (<code>command</code>, <code>rooms.mjs:404-427</code>). <code>speak {text, lang, voice}</code> is turned into a WAV by TTS and sent as <code>play {url}</code>. Any type matching <code>^[a-z][a-z0-9_.-]{0,40}$</code> is passed through. Devices get unacknowledged commands from the last hour in their state and answer with <code>ack</code>. A live room session also takes the call verbs: <code>emit speak</code>, <code>emit audio {url}</code>, <code>emit image {url}</code>, <code>msg</code> and <code>leave</code> (<code>:1124-1132</code>); other emit types are refused.</p>
+  <p>The Recorder page carries out <code>play</code>, <code>message</code>, <code>show</code> (an https image for 20 s), <code>start</code> and <code>stop</code> (<code>public/device/index.html:496-510</code>).</p>
+
+  <h2>The Recorder page</h2>
+  <figure><img src="assets/shots/rooms-and-people-device-live.webp" alt="Recorder page on a phone, session live" style="max-width:380px;width:100%;border-radius:10px;border:1px solid #e5e7ee"><figcaption class="caption">Recorder on a phone-sized screen during a live session (local demo, sample data).</figcaption></figure>
+  <ul>
+    <li>Opened from the device's QR code: <code>/meeting/device/#server=…&amp;token=…</code>. Settings live in the URL fragment, so the token never reaches a server log (<code>index.html:23</code>). It follows the room over <code>/api/dev/ws</code> and falls back to long polling.</li>
+    <li>Screen: room name, device name, connection chip, session chip and timer, tiles <b>Mic / Camera / Screen</b>, level meter, <b>Allow mic &amp; camera</b>, <b>Start session</b> / <b>Stop session</b>, camera preview, <b>Share this screen</b> (desktop browsers only; phones cannot), a Front/Back camera choice, <b>Install on this phone</b>, <b>Record offline, sync later</b> with <b>Record offline</b> and <b>Sync now</b>, and a <b>Log · commands · settings</b> drawer with <b>Forget this device on this browser</b>.</li>
+    <li>Records mic and camera into one MediaRecorder file (track <code>av</code>) in 2-second chunks (<code>mr.start(2000)</code>, <code>:366</code>); each chunk is saved in IndexedDB (<code>meetbot-live</code>) before it is sent, so a dropped network or reload loses nothing. Browsers without WebM send raw PCM over the websocket instead.</li>
+    <li>Keeps the screen awake where the browser allows (<code>navigator.wakeLock</code>, <code>:288</code>). Only one tab may record: a second one shows <b>Already open</b>.</li>
+    <li><b>Installable</b>: <code>manifest.webmanifest</code> ("MeetBot Recorder", standalone, portrait) and <code>sw.js</code> (cache <code>meetbot-recorder-v2</code>: the page shell is cached so it opens without network; API calls are never cached).</li>
+    <li><b>Offline</b>: records into IndexedDB (<code>meetbot-offline</code>) and uploads through <code>/api/dev/upload</code> when back online.</li>
+  </ul>
+
+  <h2>Limits</h2>
+  <ul>
+    <li>Phones cannot share their screen from a browser (<code>index.html:314</code>).</li>
+    <li>The Recorder must stay open; it only keeps the screen awake where the browser supports Wake Lock.</li>
+    <li>No automatic test covers rooms or people; the only tests are <code>tests/e2e-meet.mjs</code> (Google Meet) and <code>tests/two-voices.sh</code>.</li>
+  </ul>
+
+</main>
+</body>
+</html>

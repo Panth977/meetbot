@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MeetBot</title>
+<link rel="stylesheet" href="assets/doc.css">
+<style>figure{margin:16px 0} figure img{width:100%;border:1px solid #e5e7ee;border-radius:10px;display:block} figcaption{font-size:13px;color:#8a91a3;margin-top:4px}</style>
+</head>
+<body>
+<nav class="pages"><a href="index.html" class="on">Overview</a><a href="product.html">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>MeetBot</h1>
+  <p class="sub">What the product is today (2026-12-26). Every fact below was read in the code of this repository; file paths are given so anyone can check.</p>
+
+  <h2>Video</h2>
+  <iframe class="video" title="Video: MeetBot overview" src="assets/index.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">How a meeting becomes a transcript: the call, the bot, the gateway, the archive, the transcriber, the speech service, and the screens and agents around them.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Question</th><th>Answer</th><th>Where it is in the code</th></tr>
+    <tr><td>What is it?</td><td>A self-hosted meeting bot and meeting archive for one person. It joins online calls, records them, writes transcripts with speakers known by voice, and lets the owner and AI agents act in calls.</td><td><code>gateway/server.mjs</code>, <code>transcriber/server.mjs</code></td></tr>
+    <tr><td>For whom?</td><td>One owner (one admin login), the owner's AI agents (MCP and REST with one bearer token), and people recorded by devices in rooms or on their body.</td><td><code>shared/kit.mjs</code></td></tr>
+    <tr><td>Which calls?</td><td>Google Meet, Microsoft Teams, Zoom. <code>POST /api/join</code> passes any https link on to Attendee and only labels the platform (Webex links are labelled <code>webex</code>, others <code>unknown</code>); calendar auto-join only picks up Meet, Teams and Zoom links.</td><td><code>platformOf()</code> and <code>join()</code> in <code>gateway/server.mjs</code>; <code>LINK</code> in <code>gateway/calendar.mjs</code></td></tr>
+    <tr><td>Where does it run?</td><td>On one Linux server with Docker Compose (project name <code>meetbot</code>), behind a TLS reverse proxy at <code>/meeting/</code> and <code>/meeting/t/</code>.</td><td><code>compose.yaml</code>, <code>examples/Caddyfile</code></td></tr>
+    <tr><td>Built with?</td><td>Two Node 24 services with no framework, one Python speech service on CPU, and the Attendee meeting-bot engine (cloned and patched, not part of this code).</td><td><a href="stack.html">Stack</a></td></tr>
+    <tr><td>Version</td><td><code>0.1.0</code>, written in four files, no git tag yet.</td><td><a href="product.html#version">Product › Version</a></td></tr>
+    <tr><td>Biggest gaps</td><td>No unit tests or CI; an unmerged sign-on branch that predates half the product; the orch folder is not itself a git repository.</td><td><a href="gaps.html">Gaps</a></td></tr>
+  </table>
+
+  <figure><img src="assets/shots/calendar.webp" alt="The MeetBot Calendar screen, a week view with meetings coloured by status"><figcaption>The home screen (Calendar), from the local demo with sample data. The top bar is the same on every screen: Calendar, Transcripts, Live calls, Rooms, People, Speakers, a search box (⌘K), and status chips (“Bot idle”, “Calendar offline”).</figcaption></figure>
+
+  <h2>Where the code is</h2>
+  <p>This document lives in the product's repository (<code>github.com/Panth977/meetbot</code>), which the owner keeps as <code>devbox/</code> inside a <code>MeetBot/</code> folder on the Mac. All paths on these pages are relative to the repository root. The folder around it holds two more things that are not part of the product:</p>
+  <table>
+    <tr><th>Path</th><th>What it is</th><th>Git</th></tr>
+    <tr><td>this repository (<code>devbox/</code>)</td><td><b>The product</b>, with this document in <code>knowledge/</code> and the agent rules in <code>CLAUDE.md</code>.</td><td>Branch <code>main</code> tracking <code>origin/main</code> = <code>github.com/Panth977/meetbot</code>. 14 product commits (2026-12-03 to 2026-12-11), then the setup baseline that adds <code>knowledge/</code> and <code>CLAUDE.md</code>, tagged <code>v0.1.0</code>. A second branch <code>sso-oidc</code> is not merged.</td></tr>
+    <tr><td><code>attendee/</code></td><td>A checkout of the upstream Attendee meeting-bot engine (Elastic License 2.0). Not MeetBot's code. <code>patches/attendee.sh</code> patches it.</td><td>Its own repository (next to <code>devbox/</code>, not inside it), remote <code>attendee-labs/attendee</code>; one untracked file <code>core</code>.</td></tr>
+    <tr><td><code>meetbot</code> (275 lines), <code>compose.yaml</code>, <code>scripts/bootstrap.py</code>, <code>README.md</code>, <code>recordings/</code>, <code>.env</code></td><td>The first prototype: a Node command-line tool that ran Attendee in a colima VM on the Mac and used the paid Sarvam API for speech (<code>meetbot</code> lines 1–4). The root <code>README.md</code> says it is stopped and points to <code>devbox/</code>.</td><td>Not in git (the folder around <code>devbox/</code> is not a repository).</td></tr>
+  </table>
+
+  <h2>How the pieces connect</h2>
+  <figure><svg viewBox="0 0 740 240" role="img" aria-label="How a meeting becomes a transcript" style="width:100%;height:auto;font-family:-apple-system,Inter,sans-serif"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e8730c"/></marker></defs><rect x="10" y="40" width="150" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="85.0" y="66.0" text-anchor="middle" font-size="14" font-weight="600">You or an agent</text><text x="85.0" y="84.0" text-anchor="middle" font-size="11" fill="#545c70">web app · MCP</text><rect x="200" y="40" width="150" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="275.0" y="66.0" text-anchor="middle" font-size="14" font-weight="600">gateway</text><text x="275.0" y="84.0" text-anchor="middle" font-size="11" fill="#545c70">POST /api/join</text><rect x="390" y="40" width="150" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="465.0" y="66.0" text-anchor="middle" font-size="14" font-weight="600">Attendee bot</text><text x="465.0" y="84.0" text-anchor="middle" font-size="11" fill="#545c70">headless Chrome</text><rect x="580" y="40" width="150" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="655.0" y="66.0" text-anchor="middle" font-size="14" font-weight="600">The call</text><text x="655.0" y="84.0" text-anchor="middle" font-size="11" fill="#545c70">Meet · Teams · Zoom</text><rect x="200" y="160" width="150" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="275.0" y="186.0" text-anchor="middle" font-size="14" font-weight="600">archive</text><text x="275.0" y="204.0" text-anchor="middle" font-size="11" fill="#545c70">folder per call</text><rect x="390" y="160" width="150" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="465.0" y="186.0" text-anchor="middle" font-size="14" font-weight="600">transcriber</text><text x="465.0" y="204.0" text-anchor="middle" font-size="11" fill="#545c70">text + speaker</text><rect x="580" y="160" width="150" height="60" rx="10" fill="#f6f7fa" stroke="#1b1f2a" stroke-width="1.5"/><text x="655.0" y="186.0" text-anchor="middle" font-size="14" font-weight="600">embedder</text><text x="655.0" y="204.0" text-anchor="middle" font-size="11" fill="#545c70">local speech models</text><line x1="160" y1="70" x2="198" y2="70" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><line x1="350" y1="70" x2="388" y2="70" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><line x1="540" y1="70" x2="578" y2="70" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><path d="M470 100 C470 140, 345 140, 335 104" fill="none" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="410" y="148" text-anchor="middle" font-size="11" fill="#e8730c">audio, events back</text><line x1="275" y1="100" x2="275" y2="158" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="275.0" y="123.0" text-anchor="middle" font-size="11" fill="#e8730c">writes</text><line x1="350" y1="190" x2="388" y2="190" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/><text x="369" y="182" text-anchor="middle" font-size="11" fill="#e8730c">reads</text><line x1="540" y1="190" x2="578" y2="190" stroke="#e8730c" stroke-width="2" marker-end="url(#a)"/></svg><figcaption>Top row: joining. Bottom row: what happens to what the call produces.</figcaption></figure>
+  <ol>
+    <li>The owner (or the calendar, or an agent) sends the bot to a meeting link: <code>POST /api/join</code> on the <b>gateway</b>.</li>
+    <li>The gateway asks <b>Attendee</b> to start a headless-Chrome bot and to stream the call's audio, video and events back to the gateway over the private Docker network.</li>
+    <li>The gateway writes everything into the <b>archive</b> as it happens: one folder per call with events, chat, people, one WAV file per spoken sentence per person, and at the end <code>recording.mp4</code>.</li>
+    <li>The <b>transcriber</b> watches the archive, sends each sentence to the <b>embedder</b> (the local speech service) for text and a voiceprint, and decides who spoke.</li>
+    <li>The owner reads, fixes and annotates meetings in the web app; agents do the same through two <b>MCP</b> servers.</li>
+  </ol>
+
+  <h2>Pages</h2>
+  <table>
+    <tr><th>Page</th><th>Covers</th></tr>
+    <tr><td><a href="product.html">Product</a></td><td>Who it is for, everything it does, the screens, the live deployment, licences, version</td></tr>
+    <tr><td><a href="calls.html">Calls</a></td><td>The bot in online meetings: joining, acting in the call, the archive, trimming, platform limits, the Live calls screen</td></tr>
+    <tr><td><a href="calendar.html">Calendar</a></td><td>Invites, approval, followed calendars, automatic joining, the Calendar screen</td></tr>
+    <tr><td><a href="transcripts.html">Transcripts</a></td><td>Speech-to-text, speakers and voiceprints, the Transcripts and Speakers screens, the Drive archive</td></tr>
+    <tr><td><a href="meeting-view.html">Meeting view</a></td><td>Recording with captions, timeline, labels, notes</td></tr>
+    <tr><td><a href="rooms-and-people.html">Rooms and people</a></td><td>Recording with devices: rooms, people, the Recorder app, uploads, Drive import</td></tr>
+    <tr><td><a href="api-and-mcp.html">API and MCP</a></td><td>Every endpoint and agent tool, and how they authenticate</td></tr>
+    <tr><td><a href="data.html">Data</a></td><td>The archive layout, database tables, Drive layout, settings</td></tr>
+    <tr><td><a href="stack.html">Stack</a></td><td>Services, languages, models, the Attendee patches, code patterns</td></tr>
+    <tr><td><a href="build-test-deploy.html">Build, test, deploy</a></td><td>Setup, build, deploy, tests, git</td></tr>
+    <tr><td><a href="gaps.html">Gaps</a></td><td>What is missing, unfinished or risky</td></tr>
+  </table>
+  <p class="note">Screenshots in this document come from a local run of the real code with sample data (a made-up “Weekly sales sync” meeting), not from the live server.</p>
+
+</main>
+</body>
+</html>

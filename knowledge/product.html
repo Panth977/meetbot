@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Product</title>
+<link rel="stylesheet" href="assets/doc.css">
+<style>figure{margin:16px 0} figure img{width:100%;border:1px solid #e5e7ee;border-radius:10px;display:block} figcaption{font-size:13px;color:#8a91a3;margin-top:4px}</style>
+</head>
+<body>
+<nav class="pages"><a href="index.html">Overview</a><a href="product.html" class="on">Product</a><a href="calls.html">Calls</a><a href="calendar.html">Calendar</a><a href="transcripts.html">Transcripts</a><a href="meeting-view.html">Meeting view</a><a href="rooms-and-people.html">Rooms and people</a><a href="api-and-mcp.html">API and MCP</a><a href="data.html">Data</a><a href="stack.html">Stack</a><a href="build-test-deploy.html">Build test deploy</a><a href="gaps.html">Gaps</a></nav>
+<main class="doc">
+  <h1>Product</h1>
+  <p class="sub">MeetBot · who it is for, what it does for them, every screen, where it runs, licences and version</p>
+
+  <h2>Video</h2>
+  <iframe class="video" title="Video: MeetBot, the product" src="assets/product.html" loading="lazy" allowfullscreen></iframe>
+  <p class="caption">The three kinds of user, what the product does for each, and a walk through the real screens.</p>
+
+  <h2>Summary</h2>
+  <table>
+    <tr><th>Who</th><th>What MeetBot does for them</th><th>How they reach it</th></tr>
+    <tr><td><b>The owner</b> (one person)</td><td>Sends a bot to meetings or lets the calendar do it; reads, searches and corrects transcripts; names speakers; watches recordings with captions; writes notes and labels; records physical rooms and their own day with phones and microphones.</td><td>The web app at <code>/meeting/</code>, one login (<code>ADMIN_USER</code> / <code>ADMIN_PASS</code>)</td></tr>
+    <tr><td><b>The owner's AI agents</b></td><td>The same powers as code: join a call, speak or chat in it, look at a frame of the recording, approve calendar meetings, read and edit transcripts and notes, run room sessions.</td><td>32 MCP tools at <code>/meeting/mcp</code> (20) and <code>/meeting/t/mcp</code> (12); REST + websocket with <code>Authorization: Bearer &lt;MEETBOT_TOKEN&gt;</code></td></tr>
+    <tr><td><b>People in a meeting</b></td><td>See a participant called <code>BOT_NAME</code> (default “Notetaker”) or the signed-in bot account join; hear it speak; see its chat, image, video or shared page.</td><td>Their own Meet / Teams / Zoom</td></tr>
+    <tr><td><b>People recorded by devices</b></td><td>Their phone, laptop or microphone records a room meeting or their day; it can work offline and upload later.</td><td>The Recorder page <code>/meeting/device/</code> opened from a QR code</td></tr>
+  </table>
+
+  <h2>Who it is for</h2>
+  <ul>
+    <li><b>One owner.</b> There is exactly one human account: <code>ADMIN_USER</code> (default <code>admin</code>) and <code>ADMIN_PASS</code>. With no password set, nobody can sign in (<code>checkLogin()</code> in <code>shared/kit.mjs</code>). A sign-in lasts 30 days (<code>TTL</code> in <code>kit.mjs</code>). There are no roles and no second user.</li>
+    <li><b>Agents</b> use one shared bearer token, <code>MEETBOT_TOKEN</code>; websocket clients that cannot set headers may pass <code>?token=</code> (<code>authed()</code> in <code>kit.mjs</code>).</li>
+    <li><b>Languages.</b> The speech service is tuned for Gujarati and English, including the two mixed: Indian-language speech goes to IndicConformer with Gujarati as the default (<code>STT_INDIC_DEFAULT=gu</code> in <code>compose.yaml</code>); English to Whisper. The bot can speak English and Hindi with local voices (<code>VOICES</code> in <code>embedder/server.py</code>), and Gujarati only through the paid Sarvam service (<code>tts()</code> in <code>gateway/server.mjs</code>).</li>
+  </ul>
+
+  <h2>What it does</h2>
+  <table>
+    <tr><th>Area</th><th>What the user gets</th><th>Code</th><th>Detail page</th></tr>
+    <tr><td>Join calls</td><td>Paste a link; the bot joins Google Meet, Teams or Zoom as a guest or as a signed-in bot account. Options: bot name, gallery or speaker view, reserve a browser for screen share, stream per-person video, record or not.</td><td><code>join()</code> in <code>gateway/server.mjs</code></td><td><a href="calls.html">Calls</a></td></tr>
+    <tr><td>Act in calls</td><td>Speak text aloud, play audio, show an image as its camera, play an https <code>.mp4</code>, share an https web page, post in the chat, talk back in real time over a websocket, admit people from the waiting room, leave.</td><td><code>emit()</code>, <code>msg()</code>, <code>leave()</code> in <code>gateway/server.mjs</code></td><td><a href="calls.html">Calls</a></td></tr>
+    <tr><td>Record</td><td>A folder per call written live (events, chat, people, one WAV per sentence per person) and the recording <code>recording.mp4</code> at the end, with stretches where nobody was present cut out.</td><td><code>gateway/server.mjs</code>, <code>gateway/trim.mjs</code></td><td><a href="calls.html">Calls</a>, <a href="data.html">Data</a></td></tr>
+    <tr><td>Calendar</td><td>The bot's own Google Calendar as a week view. Anyone may invite the bot; it joins only meetings the owner approves (this one, or the whole series), one minute before start. It can also follow calendars shared with it.</td><td><code>gateway/calendar.mjs</code></td><td><a href="calendar.html">Calendar</a></td></tr>
+    <tr><td>Transcripts</td><td>Every sentence transcribed on the server by local models; speakers recognised by voice across meetings (default match 0.72, <code>VOICE_MATCH</code>); several people on one microphone told apart; every edit kept in a history; search; export to Markdown, text or JSON.</td><td><code>transcriber/server.mjs</code>, <code>embedder/server.py</code></td><td><a href="transcripts.html">Transcripts</a></td></tr>
+    <tr><td>Meeting view</td><td>The recording with captions, a timeline of chat, screen shares, joins and leaves, labels on moments, and Markdown notes with links to a moment or an area of the video.</td><td><code>transcriber/public/meeting.html</code>, <code>transcriber/meetingdata.mjs</code></td><td><a href="meeting-view.html">Meeting view</a></td></tr>
+    <tr><td>Drive archive</td><td>Finished meetings copied to the bot's Google Drive every 5 minutes (<code>DRIVE_SYNC_MS</code>) under a <code>MeetBot</code> folder (<code>DRIVE_ROOT</code>).</td><td><code>transcriber/drive.mjs</code></td><td><a href="transcripts.html">Transcripts</a></td></tr>
+    <tr><td>Rooms and people</td><td>Microphones, cameras and screens in a room, or devices a person wears, record into the same pipeline. One session per person per day (time zone <code>MEETBOT_TZ</code>, default Asia/Kolkata). Files recorded offline are placed by when they were recorded.</td><td><code>gateway/rooms.mjs</code>, <code>gateway/public/device/</code></td><td><a href="rooms-and-people.html">Rooms and people</a></td></tr>
+    <tr><td>Agents</td><td>Two MCP servers and a REST + websocket API with the same powers as the screens.</td><td><code>handleMcp()</code> in <code>shared/kit.mjs</code></td><td><a href="api-and-mcp.html">API and MCP</a></td></tr>
+  </table>
+
+  <h2>The screens</h2>
+  <p>Every screen of the web app shares one top bar, drawn by <code>UI.shell()</code> in <code>shared/ui.js</code>: the “Meeting” logo, six tabs (<b>Calendar · Transcripts · Live calls · Rooms · People · Speakers</b>), a <b>Search transcripts</b> button that opens a command palette (⌘K, “Search transcripts or jump to…”), and status chips: <b>Bot idle</b> or <b>N live</b> (calls in progress), and <b>Calendar offline</b> when Google is not connected.</p>
+  <table>
+    <tr><th>Screen</th><th>Address</th><th>File</th><th>What is on it</th></tr>
+    <tr><td>Calendar (home)</td><td><code>/meeting/</code></td><td><code>gateway/public/calendar.html</code></td><td>Day / Week / Past views, meetings coloured Waiting for you · Bot will join · Recorded · Declined, a meeting panel with Join this one · Join every time · Skip · Never, Follow calendars</td></tr>
+    <tr><td>Live calls</td><td><code>/meeting/calls.html</code></td><td><code>gateway/public/calls.html</code></td><td>Send the bot (link, bot name, Gallery / Speaker, Screen share), Recent calls, and per call: Act in the call, People, Chat, Speech per person, Events</td></tr>
+    <tr><td>Rooms</td><td><code>/meeting/rooms.html</code></td><td><code>gateway/public/rooms.html</code></td><td>Rooms, device cards with online state and level, Start session, recordings made earlier, room settings</td></tr>
+    <tr><td>People</td><td><code>/meeting/people.html</code></td><td>the same file, <code>rooms.html</code> (route in <code>gateway/server.mjs</code>)</td><td>People and their devices, Stop all, the days recorded, person settings</td></tr>
+    <tr><td>Recorder</td><td><code>/meeting/device/</code></td><td><code>gateway/public/device/index.html</code> + <code>manifest.webmanifest</code> + <code>sw.js</code></td><td>A device page for any phone or laptop browser; installable; Mic / Camera / Screen; Start session; Record offline, sync later</td></tr>
+    <tr><td>Transcripts</td><td><code>/meeting/t/</code></td><td><code>transcriber/public/transcript.html</code></td><td>Meetings list, Who is who, the editable transcript, Re-transcribe, export Markdown / Text / JSON</td></tr>
+    <tr><td>Speakers</td><td><code>/meeting/t/#s</code></td><td><code>transcriber/public/transcript.html</code></td><td>People known by voice: lines, meetings, voice samples, last heard, Merge into</td></tr>
+    <tr><td>Meeting view</td><td><code>/meeting/t/meeting.html#m=&lt;call id&gt;</code></td><td><code>transcriber/public/meeting.html</code></td><td>Video with captions, timeline, tabs Transcript · Events · Labels · Notes</td></tr>
+  </table>
+  <figure><img src="assets/shots/transcript.webp" alt="The Transcripts screen with Who is who and the transcript of a sample meeting"><figcaption>Transcripts, from the local demo with sample data: “Who is who” maps each participant of the call to a known person, then the transcript, every line editable.</figcaption></figure>
+  <figure><img src="assets/shots/meeting.webp" alt="The meeting view: recording with a caption, the timeline below, and the transcript beside it"><figcaption>Meeting view, from the local demo with sample data: the recording with captions, a coloured timeline per speaker, and the transcript following the video.</figcaption></figure>
+
+  <h2>Live deployment</h2>
+  <p>The code does not say where it runs. The owner keeps the deployment details in <code>local/</code>, which is git-ignored and not published. What the code does say:</p>
+  <ul>
+    <li><code>deploy.sh</code> ships to an SSH host called <code>devbox</code> by default, into <code>~/srv/meetbot</code> (<code>DEPLOY_HOST</code>, <code>DEPLOY_DIR</code>).</li>
+    <li>The public address comes from <code>PUBLIC_HOST</code> in <code>.env</code>, behind a reverse proxy (<code>examples/Caddyfile</code>).</li>
+    <li>Gemma 4 can run on the server's GPU as a systemd user service started by <code>speech-gpu/setup.sh</code> (port 8095, <code>GEMMA_PORT</code> in that script).</li>
+  </ul>
+
+  <h2>Licences</h2>
+  <ul>
+    <li>MeetBot's own code: Apache License 2.0 (<code>LICENSE</code>).</li>
+    <li>Attendee, the meeting-bot engine it drives, is under the Elastic License 2.0: it may be run and changed but not offered to others as a hosted service. MeetBot does not contain Attendee's code: setup clones it next to the checkout and <code>patches/attendee.sh</code> patches it.</li>
+    <li>The speech models (Whisper, IndicConformer, SpeechBrain, Silero, Kokoro, Gemma, DeepFilterNet) are downloaded at first use into <code>data/models</code> and keep their own licences; the README's third-party table lists them.</li>
+    <li>Recording people may need their consent; the bot joins under a visible name. This is the owner's responsibility; the code has no consent feature.</li>
+  </ul>
+
+</main>
+</body>
+</html>
